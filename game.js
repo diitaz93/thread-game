@@ -839,6 +839,57 @@
     return e;
   }
 
+  const LONG_PRESS_MS = 300;
+
+  /**
+   * Preview on hover with a mouse, or on press-and-hold with touch/pen.
+   * A long-press shows the preview until the finger lifts, and it doesn't
+   * also count as a tap, so holding a package never places it by accident.
+   * `onTap` (optional) runs on a normal click/tap.
+   */
+  function bindPreview(node, target, hover, onTap) {
+    let timer = 0;
+    let longPressed = false;
+    const clear = () => {
+      clearTimeout(timer);
+      timer = 0;
+    };
+    node.addEventListener('pointerenter', (e) => {
+      if (e.pointerType === 'mouse') hover(target);
+    });
+    node.addEventListener('pointerleave', (e) => {
+      clear();
+      if (e.pointerType === 'mouse' || longPressed) hover(null);
+    });
+    node.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      longPressed = false;
+      clear();
+      timer = setTimeout(() => {
+        longPressed = true;
+        hover(target);
+      }, LONG_PRESS_MS);
+    });
+    const release = (e) => {
+      if (e.pointerType === 'mouse') return;
+      clear();
+      if (longPressed) hover(null);
+    };
+    node.addEventListener('pointerup', release);
+    node.addEventListener('pointercancel', release);
+    node.addEventListener('contextmenu', (e) => e.preventDefault());
+    if (onTap) {
+      node.addEventListener('click', (e) => {
+        if (longPressed) {
+          longPressed = false;
+          e.preventDefault();
+          return;
+        }
+        onTap();
+      });
+    }
+  }
+
   const UPCOMING_SHOWN = 8; // greyed-out packages shown after the visible ones
 
   class Panel {
@@ -861,8 +912,7 @@
             '<div class="bar"><span class="fill"></span></div>' +
             '<div class="sub"></div>'
         );
-        d.addEventListener('mouseenter', () => this.h.hover({ slot: i }));
-        d.addEventListener('mouseleave', () => this.h.hover(null));
+        bindPreview(d, { slot: i }, this.h.hover, null);
         this.els.slots.appendChild(d);
         this.slotEls.push({
           root: d,
@@ -893,9 +943,7 @@
         );
         b.type = 'button';
         b.querySelector('.sw').style.background = PALETTE[p.c].hex;
-        b.addEventListener('click', () => this.h.place(k));
-        b.addEventListener('mouseenter', () => this.h.hover({ pkg: k }));
-        b.addEventListener('mouseleave', () => this.h.hover(null));
+        bindPreview(b, { pkg: k }, this.h.hover, () => this.h.place(k));
         q.appendChild(b);
         this.pkgEls.set(k, { root: b, sub: b.querySelector('.sub') });
       });
@@ -1043,6 +1091,10 @@
       this.els.ovA.addEventListener('click', () => this.overlayAction('a'));
       this.els.ovB.addEventListener('click', () => this.overlayAction('b'));
       document.addEventListener('keydown', (e) => this.onKey(e));
+      // Switching away from the app (or locking the phone) pauses the game.
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && this.game && this.game.status === 'playing' && !this.paused) this.togglePause();
+      });
 
       this.speed = Number(this.els.speed.value) || 1;
       // Shareable URL: #<seed>-<difficulty>
@@ -1275,6 +1327,10 @@
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document !== 'undefined') {
+    // Offline support / installable app (needs HTTPS or localhost).
+    if ('serviceWorker' in navigator && /^(https:|http:\/\/localhost|http:\/\/127\.)/.test(location.href)) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => App.init());
     else App.init();
   }

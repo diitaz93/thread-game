@@ -2,8 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Colour Decompose</title>
+  <meta name="description" content="Feed colour packages into slots and watch a pixel-art picture dissolve from the bottom up.">
+  <meta name="theme-color" content="#0b0c14">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Decompose">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <style>
     :root {
       --bg: #0b0c14;
@@ -29,8 +38,14 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      padding: 14px 16px;
+      padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+        max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      /* Touch: no double-tap zoom, no pull-to-refresh, no grey tap flash. */
+      touch-action: manipulation;
+      overscroll-behavior: none;
+      -webkit-tap-highlight-color: transparent;
     }
+    .stage, .controls { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
     header { text-align: center; margin-bottom: 12px; }
     h1 {
       margin: 0;
@@ -265,9 +280,33 @@
     @media (max-width: 860px) {
       .panel { width: calc(var(--size) + 12px); }
     }
-    @media (max-width: 480px) {
+    /* Phones: one column with image, slots and packages on the first screen. */
+    @media (max-width: 600px) {
+      :root { --size: min(calc(100vw - 44px), 54vh); }
+      body { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+      header { margin-bottom: 8px; }
+      h1 { font-size: 17px; letter-spacing: 4px; }
+      .tag { display: none; }
+      .layout { gap: 12px; }
+      .stage { gap: 8px; }
+      .frame-outer { padding: 4px; }
+      .slots { gap: 4px; }
+      .slot { padding: 5px; }
       .slot .cnt { font-size: 16px; }
       .slot .sw { width: 18px; height: 18px; }
+      .queue-card { padding: 6px; }
+      .card-h span:last-child { display: none; }
+      /* Row 1: the 3 placeable packages share the full width. Row 2: upcoming. */
+      .queue { flex-wrap: wrap; overflow-x: visible; }
+      .queue .divider { display: none; }
+      .pkg { min-height: 52px; padding: 5px; }
+      .pkg:not(.upcoming) { flex: 0 0 calc((100% - 12px) / 3); min-width: 0; }
+      .pkg.upcoming { flex: 1 1 0; min-width: 30px; min-height: 0; }
+      .pkg .key { display: none; }
+      .pkg .sw { width: 20px; height: 20px; }
+      .pkg .name, .pkg .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .btn, .controls select { min-height: 44px; }
+      .panel { gap: 8px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .hinted { animation: none; }
@@ -344,7 +383,7 @@
         it goes. Eating a pixel can expose the next one above it. A slot frees when its count hits 0. If none of
         its colour is exposed, it <b>waits</b>. Some packages arrive long before their colour shows up, so
         choose carefully which ones to park. If all four slots are waiting, you're stuck. Hover a package or
-        slot to preview what it would eat.
+        slot (or press and hold it on a touch screen) to preview what it would eat.
       </p>
     </aside>
   </main>
