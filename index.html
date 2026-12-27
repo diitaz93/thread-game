@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Colour Decompose</title>
+  <style>
+    :root {
+      --bg: #0b0c14;
+      --panel: #14162a;
+      --panel-2: #1b1e36;
+      --line: #2b2f52;
+      --text: #dfe3f5;
+      --dim: #7c84ad;
+      --accent: #ffcd75;
+      --good: #a7f070;
+      --bad: #ef7d57;
+      --size: min(58vh, 92vw, 540px);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 13px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 16px;
+    }
+    header { text-align: center; margin-bottom: 12px; }
+    h1 {
+      margin: 0;
+      font-size: 22px;
+      letter-spacing: 6px;
+      color: var(--accent);
+      text-shadow: 3px 3px 0 #5d275d;
+    }
+    .tag { margin: 4px 0 0; color: var(--dim); }
+
+    .layout {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+      justify-content: center;
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
+
+    /* ---- Stage: image, slots, queue ---- */
+    .stage {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      width: calc(var(--size) + 12px);
+      max-width: 100%;
+    }
+    .frame-outer {
+      padding: 6px;
+      background: var(--line);
+      box-shadow: 0 0 0 4px var(--bg), 0 0 0 6px var(--panel-2), 0 12px 40px #000a;
+    }
+    .frame {
+      position: relative;
+      width: var(--size);
+      height: var(--size);
+      max-width: 100%;
+      background: #000;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      image-rendering: crisp-edges;
+      image-rendering: pixelated;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: #0b0c14cc;
+      text-align: center;
+      padding: 16px;
+    }
+    .overlay[hidden] { display: none; }
+    .overlay h2 { margin: 0; font-size: 22px; letter-spacing: 3px; }
+    .overlay[data-kind="won"] h2 { color: var(--good); }
+    .overlay[data-kind="lost"] h2 { color: var(--bad); }
+    .overlay[data-kind="paused"] h2 { color: var(--accent); }
+    .overlay p { margin: 0 0 6px; max-width: 34ch; }
+    .overlay .row { display: flex; gap: 10px; }
+
+    .sw {
+      width: 22px;
+      height: 22px;
+      flex: none;
+      border: 2px solid #000;
+      box-shadow: inset -3px -3px 0 #0003, inset 3px 3px 0 #fff3;
+    }
+    .key {
+      display: inline-grid;
+      place-items: center;
+      min-width: 18px;
+      height: 18px;
+      font-size: 11px;
+      color: var(--dim);
+      border: 1px solid var(--line);
+      background: var(--bg);
+    }
+
+    /* Slots: a row of 4 right under the image */
+    .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .slot {
+      background: var(--panel);
+      border: 2px solid var(--line);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .slot-top { display: flex; align-items: center; gap: 6px; }
+    .slot .sw { width: 26px; height: 26px; }
+    .slot .cnt {
+      font-size: 20px;
+      font-weight: bold;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+    .slot .sub { font-size: 10px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .slot.empty { opacity: 0.55; }
+    .slot.empty .sw { background: repeating-linear-gradient(45deg, #222541 0 3px, #1b1e36 3px 6px); }
+    .slot.eating { border-color: #4d5590; }
+    .slot.eating .sub { color: var(--good); }
+    .slot.waiting .sub { color: var(--bad); }
+    .slot.waiting .cnt { color: var(--dim); }
+    .bar { height: 7px; background: var(--bg); border: 1px solid #000; }
+    .fill { display: block; height: 100%; width: 0; }
+
+    /* Package queue */
+    .queue-card {
+      background: var(--panel);
+      border: 2px solid var(--line);
+      padding: 8px;
+    }
+    .card-h {
+      margin: 0 0 6px;
+      font-size: 11px;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      color: var(--dim);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .queue {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+    button { font: inherit; color: inherit; cursor: pointer; }
+    button:disabled { cursor: default; }
+    .pkg {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      text-align: left;
+      background: var(--panel-2);
+      border: 2px solid var(--line);
+      padding: 5px 7px;
+      flex: none;
+      box-shadow: 0 3px 0 #000;
+    }
+    .pkg .sw { width: 26px; height: 26px; }
+    .pkg .pinfo { display: flex; flex-direction: column; }
+    .pkg .pn { font-weight: bold; font-size: 15px; color: var(--accent); }
+    .pkg .name { font-size: 10px; }
+    .pkg .sub { font-size: 10px; color: var(--dim); }
+    .pkg.exposed .sub { color: var(--good); }
+    .pkg.buried .sub { color: var(--bad); }
+    .pkg:hover:not(:disabled):not(.upcoming) { border-color: var(--accent); }
+    .pkg:active:not(:disabled):not(.upcoming) { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
+    .pkg:disabled { opacity: 0.5; }
+    .pkg.upcoming {
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding: 4px;
+      opacity: 0.45;
+      box-shadow: none;
+      cursor: default;
+    }
+    .pkg.upcoming .sw { width: 16px; height: 16px; }
+    .pkg.upcoming .pn { font-size: 10px; color: var(--dim); font-weight: normal; }
+    .queue .more, .queue .qempty { align-self: center; color: var(--dim); padding: 0 4px; }
+    .divider { width: 2px; background: var(--line); flex: none; }
+
+    .hinted {
+      border-color: var(--accent) !important;
+      animation: pulse 0.6s steps(2) infinite;
+      opacity: 1 !important;
+    }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 3px var(--accent); } }
+
+    /* ---- Side panel ---- */
+    .panel {
+      width: 290px;
+      max-width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card {
+      background: var(--panel);
+      border: 2px solid var(--line);
+      padding: 10px;
+    }
+    .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .stat .lbl { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: 1px; }
+    .stat .val { font-size: 17px; color: var(--accent); font-weight: bold; font-variant-numeric: tabular-nums; }
+    .meter { height: 6px; background: var(--panel-2); margin-top: 8px; }
+    .meter > span { display: block; height: 100%; background: var(--accent); }
+    #info { color: var(--dim); font-size: 11px; margin-top: 6px; }
+
+    .btn {
+      background: var(--panel-2);
+      border: 2px solid var(--line);
+      padding: 6px 8px;
+      box-shadow: 0 3px 0 #000;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
+    .btn:disabled { opacity: 0.4; }
+    .btn.primary { background: #5d275d; border-color: #b13e53; }
+    .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .controls select {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 2px solid var(--line);
+      padding: 5px;
+      min-width: 0;
+    }
+
+    #msg { min-height: 3.6em; margin: 0; }
+    #legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+    .lg { display: flex; align-items: center; gap: 6px; }
+    .lg .sw { width: 14px; height: 14px; border-width: 1px; }
+    .lg .name { flex: 1; }
+    .lg .cnt { color: var(--dim); font-variant-numeric: tabular-nums; }
+    .lg.exposed .name { color: var(--good); }
+    .lg.done { opacity: 0.3; }
+    .help { color: var(--dim); font-size: 11px; margin: 0; }
+    .help b { color: var(--text); font-weight: normal; }
+
+    @media (max-width: 860px) {
+      .panel { width: calc(var(--size) + 12px); }
+    }
+    @media (max-width: 480px) {
+      .slot .cnt { font-size: 16px; }
+      .slot .sw { width: 18px; height: 18px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hinted { animation: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>COLOUR DECOMPOSE</h1>
+    <p class="tag">Feed colour packages into the slots and watch the picture dissolve from the bottom up.</p>
+  </header>
+
+  <main class="layout">
+    <section class="stage">
+      <div class="frame-outer">
+        <div class="frame" id="frame">
+          <canvas id="board" width="64" height="64" aria-label="Pixel-art image being decomposed"></canvas>
+          <div class="overlay" id="overlay" hidden>
+            <h2 id="ovTitle"></h2>
+            <p id="ovText"></p>
+            <div class="row">
+              <button class="btn primary" id="ovA" type="button"></button>
+              <button class="btn" id="ovB" type="button"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="slots" id="slots" aria-label="Slots"></div>
+
+      <div class="queue-card">
+        <div class="card-h"><span>Packages</span><span>click or 1-3 to place · greyed = coming up</span></div>
+        <div class="queue" id="queue"></div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div class="card">
+        <div class="stats">
+          <div class="stat"><div class="lbl">Pixels left</div><div class="val" id="left">4096</div></div>
+          <div class="stat"><div class="lbl">Placed</div><div class="val" id="placed">0</div></div>
+          <div class="stat"><div class="lbl">Time</div><div class="val" id="time">0:00</div></div>
+        </div>
+        <div class="meter"><span id="leftBar" style="width:100%"></span></div>
+        <div id="info"></div>
+      </div>
+      <div class="card">
+        <p id="msg" aria-live="polite"></p>
+      </div>
+      <div class="card controls">
+        <button class="btn" id="undoBtn" type="button">Undo (Z)</button>
+        <button class="btn" id="hintBtn" type="button">Hint (X)</button>
+        <button class="btn" id="pauseBtn" type="button">Pause (P)</button>
+        <button class="btn" id="restartBtn" type="button">Restart</button>
+        <select id="diff" aria-label="Difficulty">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+        <select id="speed" aria-label="Eating speed">
+          <option value="1" selected>Speed 1×</option>
+          <option value="2">Speed 2×</option>
+          <option value="4">Speed 4×</option>
+        </select>
+        <button class="btn primary" id="newBtn" type="button" style="grid-column: span 2">New image</button>
+      </div>
+      <div class="card">
+        <div class="card-h"><span>Colours left</span><span>green = exposed</span></div>
+        <div id="legend"></div>
+      </div>
+      <p class="help">
+        Only the <b>lowest pixel of each column</b> can be eaten. Put one of the next 3 packages in a free
+        slot. It eats its colour one pixel at a time, bottom row first, left to right, and the count drops as
+        it goes. Eating a pixel can expose the next one above it. A slot frees when its count hits 0. If none of
+        its colour is exposed, it <b>waits</b>. Some packages arrive long before their colour shows up, so
+        choose carefully which ones to park. If all four slots are waiting, you're stuck. Hover a package or
+        slot to preview what it would eat.
+      </p>
+    </aside>
+  </main>
+
+  <noscript>This game needs JavaScript.</noscript>
+  <script src="game.js"></script>
+</body>
+</html>
