@@ -83,7 +83,7 @@
       width: var(--size);
       height: var(--size);
       max-width: 100%;
-      background: #000;
+      background: #000000; /* same as the eaten-pixel background in game.js */
     }
     canvas {
       display: block;
@@ -214,12 +214,8 @@
     .pkg.upcoming .sw { width: 18px; height: 18px; border-width: 2px; }
     .pkg.upcoming .pn { font-size: 12px; color: var(--text); font-weight: bold; }
 
-    .hinted {
-      border-color: var(--accent) !important;
-      animation: pulse 0.6s steps(2) infinite;
-      opacity: 1 !important;
-    }
-    @keyframes pulse { 50% { box-shadow: 0 0 0 3px var(--accent); } }
+    /* Hints toggle when switched on. */
+    .btn.on { border-color: var(--good); color: var(--good); }
 
     /* ---- Side panel ---- */
     .panel {
@@ -300,9 +296,6 @@
       .btn, .controls select { min-height: 44px; }
       .panel { gap: 8px; }
     }
-    @media (prefers-reduced-motion: reduce) {
-      .hinted { animation: none; }
-    }
   </style>
 </head>
 <body>
@@ -347,7 +340,7 @@
       </div>
       <div class="card controls">
         <button class="btn" id="undoBtn" type="button">Undo (Z)</button>
-        <button class="btn" id="hintBtn" type="button">Hint (X)</button>
+        <button class="btn" id="hintBtn" type="button" aria-pressed="false">Hints: off (X)</button>
         <button class="btn" id="pauseBtn" type="button">Pause (P)</button>
         <button class="btn" id="restartBtn" type="button">Restart</button>
         <select id="diff" aria-label="Difficulty">
@@ -373,8 +366,9 @@
         slot and eats its colour one pixel at a time, bottom row first, left to right, and the count drops as
         it goes. Eating a pixel can expose the next one above it. A slot frees when its count hits 0. If none of
         its colour is exposed, it <b>waits</b>. Some packages turn up long before their colour shows, blocking
-        their column, so choose carefully which ones to park. If all four slots are waiting, you're stuck. Hover a package or
-        slot (or press and hold it on a touch screen) to preview what it would eat.
+        their column, so choose carefully which ones to park. If all four slots are waiting, you're stuck. Switch <b>Hints</b> on to
+        see how many pixels of each package's colour are exposed, and to preview what a package or slot would
+        eat by hovering it (or pressing and holding it on a touch screen). No packages can be placed while paused.
       </p>
     </aside>
   </main>

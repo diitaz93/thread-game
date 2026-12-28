@@ -9,7 +9,7 @@
  *   3. Board & package rules (pure functions, no DOM)
  *   4. Scene painter (procedural pixel-art landscape)
  *   5. Level generator (package queue, solvable by construction + verified)
- *   6. Game state (placing, real-time eating, undo, hints, win/lose)
+ *   6. Game state (placing, real-time eating, undo, win/lose)
  *   7. Renderer (canvas, fade animation, particles, shake)
  *   8. Panel (DOM: slots, package queue, stats)
  *   9. App bootstrap, game loop & input
@@ -41,7 +41,7 @@
   const COLUMNS = 4; // independent package columns, one under each slot
   const UPCOMING = 2; // greyed packages shown under each column's top package
   const TAU = Math.PI * 2;
-  const EAT_RATE = 10; // pixels per second, per slot, at 1x speed
+  const EAT_RATE = 5; // pixels per second, per slot, at 1x speed
 
   // Fixed 16-colour retro palette (Sweetie 16).
   const PALETTE = [
@@ -523,10 +523,10 @@
   // up near the top of a column. Those have to be parked in slots until their
   // colour is exposed, which is where the puzzle comes from.
   //
-  // Every level is then played with the real rules using the hint strategy:
-  // whenever nothing is eating, place the column top that comes earliest in
-  // the plan. Levels this strategy can't clear are thrown away, so the hint
-  // button always leads to a win.
+  // Every level is then played with the real rules using the solution
+  // strategy: whenever nothing is eating, place the column top that comes
+  // earliest in the plan. Levels this strategy can't clear are thrown away,
+  // so every level is winnable.
   // ===========================================================================
 
   function planPackages(colours, diff, rng) {
@@ -597,24 +597,25 @@
     return cols;
   }
 
-  /** The hint rule: the column top that comes earliest in the plan. */
-  function hintPick(queue, s) {
+  /** The solution rule: the column top that comes earliest in the plan. */
+  function solutionPick(queue, s) {
     let best = -1;
     for (const k of Rules.visible(s)) if (best < 0 || queue[k].plan < queue[best].plan) best = k;
     return best;
   }
 
   /**
-   * Play the level with the hint strategy: let the slots eat, and whenever
-   * nothing can eat, place the hinted package. Returns true on a win.
+   * Play the level with the solution strategy: let the slots eat, and
+   * whenever nothing can eat, place the column top that comes earliest in the
+   * plan. Returns true on a win.
    */
-  function solveWithHints(colours, queue, columns) {
+  function solveLevel(colours, queue, columns) {
     const s = Rules.newState(queue.length, columns);
     for (let guard = 0; guard < N * 2 + queue.length; guard++) {
       const st = Rules.status(colours, s);
       if (st !== 'playing') return st === 'won';
       if (Rules.canProgress(colours, s)) Rules.step(colours, s, null, null);
-      else if (Rules.place(queue, s, hintPick(queue, s)) < 0) return false;
+      else if (Rules.place(queue, s, solutionPick(queue, s)) < 0) return false;
     }
     return false;
   }
@@ -649,7 +650,7 @@
             return queue.length - 1;
           })
         );
-        if (solveWithHints(colours, queue, columns)) level = { queue, columns };
+        if (solveLevel(colours, queue, columns)) level = { queue, columns };
       }
       if (!level) continue;
 
@@ -752,18 +753,14 @@
       return out;
     }
 
-    /** The visible package that comes earliest in the known solution. */
-    hint() {
-      return hintPick(this.queue, this.state);
-    }
   }
 
   // ===========================================================================
   // 7. RENDERER
   // ===========================================================================
 
-  const BG = '#0e0f1a';
-  const BG_DOT = '#1a1c2e';
+  // Plain background where pixels have been eaten.
+  const BG = '#000000';
   const FADE_FRAMES = 12;
   const PX = W / 64; // particle motion was tuned for a 64px board
 
@@ -798,8 +795,6 @@
       const bottom = game.state.bottom;
       b.fillStyle = BG;
       b.fillRect(0, 0, W, H);
-      b.fillStyle = BG_DOT;
-      for (let y = 2; y < H; y += 4) for (let x = 2; x < W; x += 4) b.fillRect(x, y, 1, 1);
       for (let x = 0; x < W; x++) {
         let y = 0;
         while (y <= bottom[x]) {
@@ -1060,7 +1055,11 @@
       }
     }
 
-    update(game, hintK) {
+    /**
+     * `hints`: show how many pixels of each package's colour are exposed.
+     * `paused`: packages can't be placed while the game is paused.
+     */
+    update(game, hints, paused) {
       const s = game.state;
       const cols = game.colours;
       const exposed = Board.exposedCounts(cols, s.bottom);
@@ -1088,9 +1087,9 @@
       for (const [k, e] of this.pkgEls) {
         const c = game.queue[k].c;
         const isExposed = exposed[c] > 0;
-        e.root.className = 'pkg' + (isExposed ? ' exposed' : ' buried') + (k === hintK ? ' hinted' : '');
-        e.root.disabled = !game.canPlace(k);
-        e.sub.textContent = isExposed ? exposed[c] + ' exposed' : 'not exposed';
+        e.root.className = 'pkg' + (hints ? (isExposed ? ' exposed' : ' buried') : '');
+        e.root.disabled = paused || !game.canPlace(k);
+        e.sub.textContent = hints ? (isExposed ? exposed[c] + ' exposed' : 'not exposed') : '';
       }
 
       for (const [c, e] of this.legendEls) {
@@ -1137,7 +1136,7 @@
         info: $('info'),
         msg: $('msg'),
         undo: $('undoBtn'),
-        hint: $('hintBtn'),
+        hints: $('hintBtn'),
         pause: $('pauseBtn'),
         restart: $('restartBtn'),
         newImg: $('newBtn'),
@@ -1156,7 +1155,7 @@
       });
 
       this.els.undo.addEventListener('click', () => this.undo());
-      this.els.hint.addEventListener('click', () => this.showHint());
+      this.els.hints.addEventListener('click', () => this.toggleHints());
       this.els.pause.addEventListener('click', () => this.togglePause());
       this.els.restart.addEventListener('click', () => this.restart());
       this.els.newImg.addEventListener('click', () => this.newLevel(randomSeed()));
@@ -1174,6 +1173,14 @@
       });
 
       this.speed = Number(this.els.speed.value) || 1;
+      // Hints (exposed counts + hover preview) start off; the choice is
+      // remembered on this device.
+      try {
+        this.hints = localStorage.getItem('cd-hints') === '1';
+      } catch (e) {
+        this.hints = false;
+      }
+      this.showHintsState();
       // Shareable URL: #<seed>-<difficulty>
       const m = /^#(\d+)-(easy|normal|hard)$/.exec(location.hash);
       this.diffKey = m ? m[2] : 'normal';
@@ -1192,7 +1199,6 @@
       this.acc = 0;
       this.paused = false;
       this.hover = null;
-      this.hintK = -1;
       this.renderer.reset();
     },
 
@@ -1226,10 +1232,10 @@
     },
 
     place(k) {
+      if (this.paused) return; // no placing while paused
       const p = this.game.queue[k];
       const i = this.game.place(k);
       if (i < 0) return;
-      this.hintK = -1;
       this.hover = null;
       this.panel.buildQueue(this.game);
       this.sync(
@@ -1241,23 +1247,32 @@
     undo() {
       if (!this.game.undo()) return;
       this.acc = 0;
-      this.hintK = -1;
       this.hover = null;
       this.renderer.reset();
       this.panel.buildQueue(this.game);
       this.sync('Undone: back to just before your last package.');
     },
 
-    showHint() {
-      if (this.game.status !== 'playing') return;
-      const k = this.game.hint();
-      if (k < 0) return;
-      this.hintK = k;
-      const p = this.game.queue[k];
+    /** Hints toggle: exposed counts under packages + hover preview. */
+    toggleHints() {
+      this.hints = !this.hints;
+      try {
+        localStorage.setItem('cd-hints', this.hints ? '1' : '0');
+      } catch (e) {
+        /* storage blocked: the toggle still works for this session */
+      }
+      this.showHintsState();
       this.sync(
-        'Hint: ' + PALETTE[p.c].name + ' ×' + p.n + ' is the next package in the known solution. ' +
-          'The solution lets each package finish before placing the next.'
+        this.hints
+          ? 'Hints on: exposed counts are shown, and hovering (or holding) a package highlights what it would eat.'
+          : 'Hints off.'
       );
+    },
+
+    showHintsState() {
+      this.els.hints.textContent = this.hints ? 'Hints: on (X)' : 'Hints: off (X)';
+      this.els.hints.setAttribute('aria-pressed', String(this.hints));
+      this.els.hints.classList.toggle('on', this.hints);
     },
 
     togglePause() {
@@ -1275,7 +1290,7 @@
     updatePreview() {
       const g = this.game;
       let px = null;
-      if (this.hover && g.status === 'playing') {
+      if (this.hints && this.hover && g.status === 'playing') {
         if (this.hover.slot !== undefined) {
           const sl = g.state.slots[this.hover.slot];
           if (sl) px = g.preview(sl.c, sl.left);
@@ -1326,7 +1341,7 @@
       const g = this.game;
       this.renderer.drawBoard(g);
       this.updatePreview();
-      this.panel.update(g, this.hintK);
+      this.panel.update(g, this.hints, this.paused);
       this.panel.setTime(this.elapsed);
       if (msg) this.els.msg.textContent = msg;
 
@@ -1349,7 +1364,7 @@
         ov.hidden = false;
       } else if (this.paused) {
         this.els.ovTitle.textContent = 'Paused';
-        this.els.ovText.textContent = 'The slots stop eating while paused.';
+        this.els.ovText.textContent = 'The slots stop eating, and no packages can be placed, while paused.';
         this.els.ovA.textContent = 'Resume';
         this.els.ovB.textContent = 'Restart';
         ov.dataset.kind = 'paused';
@@ -1384,7 +1399,7 @@
         return;
       }
       if (k === 'Z' || k === 'BACKSPACE') return this.undo();
-      if (k === 'X') return this.showHint();
+      if (k === 'X') return this.toggleHints();
       if (k === 'P' || k === ' ') {
         e.preventDefault();
         return this.togglePause();
@@ -1399,7 +1414,7 @@
   // Exports for headless testing (node); the browser just boots the app.
   const api = {
     W, H, N, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer,
-    generateLevel, solveWithHints, hintPick, paintScene, mulberry32,
+    generateLevel, solveLevel, solutionPick, paintScene, mulberry32,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document !== 'undefined') {
