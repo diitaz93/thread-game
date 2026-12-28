@@ -34,13 +34,13 @@
   // 1. CONFIG & PALETTE
   // ===========================================================================
 
-  const W = 64;
-  const H = 64;
+  const W = 32;
+  const H = 32;
   const N = W * H;
   const SLOT_COUNT = 4;
   const VISIBLE = 3; // packages that can be placed at once
   const TAU = Math.PI * 2;
-  const EAT_RATE = 10; // pixels per second, per slot, at 1x speed
+  const EAT_RATE = 15; // pixels per second, per slot, at 1x speed
 
   // Fixed 16-colour retro palette (Sweetie 16).
   const PALETTE = [
