@@ -63,6 +63,10 @@
     { hex: '#333c57', name: 'Shadow' },
   ];
 
+  // peak      = [min, max] slots the known solution must use at the same
+  //             time. This is the main difficulty knob: Easy always leaves
+  //             two slots spare, Normal one, Hard none (a wasted slot can
+  //             cost the game). Deals and pictures are retried until it fits.
   // spread    = how scattered the solution's order is across the columns
   //             (0 = dealt round-robin, so the 4 tops are always close to
   //             what the solution needs next)
@@ -71,10 +75,11 @@
   //             slot to get past them. That's what makes slot management matter.
   // pullDist  = how many places up a column a pulled package jumps
   // minPkg/maxPkg = package size range in pixels
+  // slots     = optional slot count (default SLOT_COUNT)
   const DIFFICULTIES = {
-    easy: { label: 'Easy', spread: 0, pulls: 0, pullDist: [0, 0], minPkg: 10, maxPkg: 28 },
-    normal: { label: 'Normal', spread: 0.3, pulls: 3, pullDist: [3, 10], minPkg: 8, maxPkg: 24 },
-    hard: { label: 'Hard', spread: 0.9, pulls: 10, pullDist: [4, 14], minPkg: 6, maxPkg: 20 },
+    easy: { label: 'Easy', peak: [1, 2], spread: 0.3, pulls: 3, pullDist: [3, 10], minPkg: 8, maxPkg: 24 },
+    normal: { label: 'Normal', peak: [3, 3], spread: 0.9, pulls: 10, pullDist: [4, 14], minPkg: 6, maxPkg: 20 },
+    hard: { label: 'Hard', peak: [4, 4], spread: 1, pulls: 16, pullDist: [5, 20], minPkg: 3, maxPkg: 14 },
   };
 
   // ===========================================================================
@@ -187,10 +192,10 @@
   // `columns`, one array of queue indices per column, top first. Only the top
   // package of each column can be placed; the columns are independent.
   const Rules = {
-    newState(queueLength, columns) {
+    newState(queueLength, columns, slotCount = SLOT_COUNT) {
       return {
         bottom: Board.fullBottom(),
-        slots: new Array(SLOT_COUNT).fill(null),
+        slots: new Array(slotCount).fill(null),
         placed: new Uint8Array(queueLength),
         placedCount: 0,
         cols: columns, // static, shared (never mutated)
@@ -255,7 +260,7 @@
     },
 
     canProgress(colours, s) {
-      for (let i = 0; i < SLOT_COUNT; i++) if (Rules.canEat(colours, s, i)) return true;
+      for (let i = 0; i < s.slots.length; i++) if (Rules.canEat(colours, s, i)) return true;
       return false;
     },
 
@@ -266,7 +271,7 @@
      */
     step(colours, s, removed, finished) {
       let n = 0;
-      for (let i = 0; i < SLOT_COUNT; i++) {
+      for (let i = 0; i < s.slots.length; i++) {
         const sl = s.slots[i];
         if (!sl) continue;
         if (Board.removeColour(colours, s.bottom, sl.c, 1, removed)) {
@@ -292,10 +297,12 @@
   // ===========================================================================
   // 4. SCENE PAINTER
   //
-  // Paints a target landscape (sky, sun/moon, clouds, mountains, hills, and
-  // land with trees or water with a reflection) at 64x64, then halves it to
-  // the 32x32 board. The picture is used as-is: the generator fits the
-  // package sizes to it, never the other way round.
+  // Paints one of several scene types at 64x64: landscapes (sky, sun/moon,
+  // clouds, mountains, hills, trees or water), a village, a city at night, a
+  // lighthouse coast, a mountain lake with its reflection, pyramids, or an
+  // island. Pictures may be mirrored, then are halved to the 32x32 board.
+  // The picture is used as-is: the generator fits the package sizes to it,
+  // never the other way round.
   // ===========================================================================
 
   const PW = 64; // painting resolution
@@ -330,7 +337,7 @@
     return h.slice(0, PW).map(Math.round);
   }
 
-  function paintScene(rng) {
+  function paintLandscape(rng) {
     const th = Rand.pick(rng, THEMES);
     const px = new Uint8Array(PN);
     const put = (x, y, c) => {
@@ -474,7 +481,385 @@
       }
     }
 
-    return { pixels: halve(px), theme: th.name };
+    return { px, name: th.name };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scene types beyond the landscapes. All painted at 64x64 with details at
+  // least 2px thick, so they survive halving to 32x32. Palette indices:
+  //   0 Ink  1 Plum  2 Crimson  3 Coral  4 Sun  5 Lime  6 Leaf  7 Teal
+  //   8 Navy 9 Cobalt 10 Sky 11 Ice 12 Snow 13 Mist 14 Slate 15 Shadow
+  // ---------------------------------------------------------------------------
+
+  /** A blank 64x64 canvas with small drawing helpers. */
+  function newCanvas() {
+    const px = new Uint8Array(PN);
+    const put = (x, y, c) => {
+      x = Math.round(x);
+      y = Math.round(y);
+      if (x >= 0 && x < PW && y >= 0 && y < PH) px[y * PW + x] = c;
+    };
+    const cv = {
+      px,
+      put,
+      /** Filled rectangle, inclusive corners. */
+      rect(x0, y0, x1, y1, c) {
+        for (let y = Math.round(y0); y <= y1; y++) for (let x = Math.round(x0); x <= x1; x++) put(x, y, c);
+      },
+      disc(cx, cy, r, c) {
+        for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (dx * dx + dy * dy <= r * r + r * 0.8) put(cx + dx, cy + dy, c);
+      },
+      /** Isosceles triangle pointing up: apex (cx, top), base row `bottom`. */
+      tri(cx, top, bottom, halfBase, c) {
+        for (let y = top; y <= bottom; y++) {
+          const h = Math.round(((y - top) / Math.max(1, bottom - top)) * halfBase);
+          cv.rect(cx - h, y, cx + h, y, c);
+        }
+      },
+      /** Two-band sky split by a wavy line around row y0..y1. */
+      sky(rng, a, b, y0, y1) {
+        const sb = Rand.int(rng, y0, y1);
+        const amp = Rand.range(rng, 0.6, 2.2);
+        const f = Rand.range(rng, 0.08, 0.22);
+        const ph = Rand.range(rng, 0, TAU);
+        for (let y = 0; y < PH; y++)
+          for (let x = 0; x < PW; x++) px[y * PW + x] = y < sb + Math.round(amp * Math.sin(x * f + ph)) ? a : b;
+        return sb;
+      },
+      /** Puffy cloud with a flat bottom at row cy+1. */
+      cloud(rng, cx, cy, c) {
+        const parts = Rand.int(rng, 2, 4);
+        let ex = cx - parts * 3;
+        for (let p = 0; p < parts; p++) {
+          const rx = Rand.int(rng, 3, 6);
+          const ry = Rand.int(rng, 2, 4);
+          const ey = cy - ry + 2;
+          for (let y = -ry; y <= ry; y++)
+            for (let x = -rx; x <= rx; x++)
+              if ((x * x) / (rx * rx) + (y * y) / (ry * ry) <= 1 && ey + y <= cy + 1) put(ex + x, ey + y, c);
+          ex += Rand.int(rng, 4, 6);
+        }
+      },
+      /** Short 2px-thick wave dashes over rows y0..y1. */
+      waves(rng, y0, y1, c, avoid) {
+        for (let y = y0; y < y1; y += Rand.int(rng, 4, 6)) {
+          const n = Rand.int(rng, 2, 4);
+          for (let k = 0; k < n; k++) {
+            const x = Rand.int(rng, 0, PW - 8);
+            const len = Rand.int(rng, 4, 10);
+            for (let i = 0; i < len; i++) if (!avoid || !avoid(x + i, y)) cv.rect(x + i, y, x + i, y + 1, c);
+          }
+        }
+      },
+      /** Thick line from (x0,y0) to (x1,y1). */
+      line(x0, y0, x1, y1, w, c) {
+        const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+        for (let i = 0; i <= steps; i++) {
+          const x = x0 + ((x1 - x0) * i) / steps;
+          const y = y0 + ((y1 - y0) * i) / steps;
+          cv.rect(x - (w >> 1), y - (w >> 1), x - (w >> 1) + w - 1, y - (w >> 1) + w - 1, c);
+        }
+      },
+    };
+    return cv;
+  }
+
+  /** Smooth hill line: base + two sines. */
+  function hillLine(rng, base, a1, a2) {
+    const f1 = Rand.range(rng, 0.05, 0.12);
+    const f2 = Rand.range(rng, 0.15, 0.3);
+    const p1 = Rand.range(rng, 0, TAU);
+    const p2 = Rand.range(rng, 0, TAU);
+    const out = [];
+    for (let x = 0; x < PW; x++) out.push(Math.round(base + a1 * Math.sin(x * f1 + p1) + a2 * Math.sin(x * f2 + p2)));
+    return out;
+  }
+
+  function paintVillage(rng) {
+    const cv = newCanvas();
+    const SKY = 10, ICE = 11, SUN = 4, SNOW = 12, LEAF = 6, LIME = 5, ROOF = 2, DARK = 15;
+    cv.sky(rng, SKY, ICE, 14, 22);
+    cv.disc(Rand.int(rng, 8, 56), Rand.int(rng, 6, 12), Rand.int(rng, 4, 6), SUN);
+    for (let k = Rand.int(rng, 1, 2); k > 0; k--) cv.cloud(rng, Rand.int(rng, 6, 58), Rand.int(rng, 6, 18), SNOW);
+
+    // Hills, then the field with furrows.
+    const hill = hillLine(rng, Rand.int(rng, 28, 34), Rand.range(rng, 2, 5), Rand.range(rng, 0.5, 1.5));
+    for (let x = 0; x < PW; x++) cv.rect(x, hill[x], x, PH - 1, LEAF);
+    const fy = Rand.int(rng, 40, 44);
+    const field = hillLine(rng, fy, 1.5, 0.5);
+    for (let x = 0; x < PW; x++) cv.rect(x, field[x], x, PH - 1, LIME);
+    for (let y = fy + 6; y < PH - 1; y += 6) {
+      for (let x = 0; x < PW; x += Rand.int(rng, 8, 14)) cv.rect(x, y, x + Rand.int(rng, 4, 8), y + 1, LEAF);
+    }
+
+    // Plan the houses first (even coordinates so details survive halving).
+    const houses = [];
+    let x = 2 * Rand.int(rng, 1, 5);
+    while (x < PW - 14 && houses.length < 4) {
+      const w = 4 * Rand.int(rng, 3, 4);
+      const h = 2 * Rand.int(rng, 4, 6);
+      const base = 2 * Math.floor((field[Math.min(PW - 1, x + (w >> 1))] + Rand.int(rng, 2, 5)) / 2) + 1;
+      houses.push({ x, w, h, base });
+      x += w + 2 * Rand.int(rng, 3, 7);
+    }
+
+    // Dirt path from the bottom edge up to one house's door.
+    if (houses.length) {
+      const hs = Rand.pick(rng, houses);
+      let p = Rand.int(rng, 10, 54);
+      const tx = hs.x + (hs.w >> 1);
+      for (let y = PH - 1; y > hs.base - 2; y--) {
+        p += Math.sign(tx - p) * (rng() < 0.6 ? 1 : 0);
+        cv.rect(p - 2, y, p + 2, y, SUN);
+      }
+    }
+
+    // Houses: white walls, red roof, dark door and windows.
+    for (const hs of houses) {
+      const top = hs.base - hs.h + 1;
+      cv.rect(hs.x, top, hs.x + hs.w - 1, hs.base, SNOW);
+      const cx = hs.x + (hs.w >> 1);
+      cv.tri(cx, top - (hs.w >> 1) - 2, top - 1, (hs.w >> 1) + 2, ROOF);
+      cv.rect(cx - 2, hs.base - 5, cx + 1, hs.base, DARK); // door
+      if (hs.w >= 16) {
+        cv.rect(hs.x + 2, top + 2, hs.x + 3, top + 3, DARK);
+        cv.rect(hs.x + hs.w - 4, top + 2, hs.x + hs.w - 3, top + 3, DARK);
+      }
+    }
+
+    // Round trees, with their canopy inside the light field.
+    for (let k = Rand.int(rng, 2, 4); k > 0; k--) {
+      const tx = 2 * Rand.int(rng, 2, 30);
+      if (houses.some((hs) => tx > hs.x - 6 && tx < hs.x + hs.w + 6)) continue;
+      const base = Math.min(PH - 2, field[tx] + Rand.int(rng, 14, 18));
+      cv.rect(tx, base - 4, tx + 1, base, DARK);
+      cv.disc(tx, base - 8, 4, LEAF);
+    }
+    return { px: cv.px, name: 'Village' };
+  }
+
+  function paintCity(rng) {
+    const cv = newCanvas();
+    const INK = 0, NAVY = 8, SNOW = 12, PLUM = 1, FAR = 15, NEAR = 14, LIT = 4;
+    const sb = cv.sky(rng, INK, NAVY, 22, 30);
+    const mx = Rand.int(rng, 8, 56);
+    const my = Rand.int(rng, 7, 14);
+    // Stars (2x2 so they survive halving), away from the moon.
+    for (let k = Rand.int(rng, 10, 18); k > 0; k--) {
+      const sx = 2 * Rand.int(rng, 0, 31);
+      const sy = 2 * Rand.int(rng, 0, Math.floor((sb - 4) / 2));
+      if (Math.abs(sx - mx) < 9 && Math.abs(sy - my) < 9) continue;
+      cv.rect(sx, sy, sx + 1, sy + 1, SNOW);
+    }
+    cv.disc(mx, my, Rand.int(rng, 4, 6), SNOW);
+    // Glow on the horizon.
+    const hz = Rand.int(rng, 36, 42);
+    const glow = hillLine(rng, hz - 6, 1.5, 1);
+    for (let x = 0; x < PW; x++) cv.rect(x, glow[x], x, PH - 1, PLUM);
+
+    // Two rows of buildings with lit windows.
+    const row = (top0, top1, w0, w1, c, litP) => {
+      let x = -Rand.int(rng, 0, 4);
+      while (x < PW) {
+        const w = 2 * Rand.int(rng, w0, w1);
+        const top = 2 * Rand.int(rng, top0, top1);
+        cv.rect(x, top, x + w - 1, PH - 1, c);
+        if (rng() < 0.3) cv.rect(x + (w >> 1) - 1, top - 4, x + (w >> 1), top - 1, c); // antenna
+        for (let wy = top + 3; wy < PH - 6; wy += 4)
+          for (let wx = x + 2; wx < x + w - 2; wx += 4) if (rng() < litP) cv.rect(wx, wy, wx + 1, wy + 1, LIT);
+        x += w + (rng() < 0.3 ? 2 : 0);
+      }
+    };
+    row(10, 17, 3, 5, FAR, 0.15);
+    row(17, 24, 4, 7, NEAR, 0.4);
+    cv.rect(0, PH - 4, PW - 1, PH - 1, INK); // street
+    return { px: cv.px, name: 'City night' };
+  }
+
+  function paintLighthouse(rng) {
+    const cv = newCanvas();
+    const SKY = 10, ICE = 11, SUN = 4, SNOW = 12, SEA = 9, ROCK = 14, GRASS = 6, RED = 2;
+    cv.sky(rng, SKY, ICE, 12, 20);
+    cv.disc(Rand.int(rng, 34, 56), Rand.int(rng, 6, 14), Rand.int(rng, 4, 6), SUN);
+    for (let k = Rand.int(rng, 1, 2); k > 0; k--) cv.cloud(rng, Rand.int(rng, 20, 60), Rand.int(rng, 6, 18), SNOW);
+    const hz = Rand.int(rng, 32, 38);
+    cv.rect(0, hz, PW - 1, PH - 1, SEA);
+
+    // Cliff on the left, sloping into the sea.
+    const cw = Rand.int(rng, 22, 30);
+    const ct = Rand.int(rng, 26, 32);
+    const cliffTop = [];
+    for (let x = 0; x < PW; x++) {
+      cliffTop[x] = x < cw ? ct + Math.max(0, x - (cw - 10)) * 2 + (x % 5 === 0 ? 1 : 0) : PH;
+      if (cliffTop[x] < PH) cv.rect(x, cliffTop[x], x, PH - 1, ROCK);
+    }
+    for (let x = 0; x < cw - 10; x++) cv.rect(x, cliffTop[x], x, cliffTop[x] + 2, GRASS);
+    cv.waves(rng, hz + 3, PH - 1, ICE, (x, y) => x < cw && y >= cliffTop[x]);
+
+    // Lighthouse: red/white stripes, yellow lamp, red roof.
+    const lx = Rand.int(rng, 6, Math.max(7, cw - 16));
+    const base = cliffTop[lx];
+    const h = Math.min(Rand.int(rng, 18, 22), base - 12); // keep the roof in frame
+    for (let y = base - h; y < base; y++) {
+      const t = (y - (base - h)) / h;
+      const half = Math.round(3 + t);
+      const stripe = Math.floor((base - y) / 4) % 2 === 0 ? RED : SNOW;
+      cv.rect(lx - half, y, lx + half, y, stripe);
+    }
+    cv.rect(lx - 3, base - h - 4, lx + 3, base - h - 1, SUN);
+    cv.tri(lx, base - h - 8, base - h - 5, 4, RED);
+
+    // Sailboat.
+    const bx = Rand.int(rng, cw + 6, PW - 14);
+    const by = Rand.int(rng, hz + 8, Math.min(PH - 6, hz + 18));
+    for (let i = 0; i < 4; i++) cv.rect(bx - 6 + i, by + i, bx + 6 - i, by + i, RED);
+    cv.rect(bx, by - 12, bx + 1, by - 1, ROCK);
+    for (let i = 0; i < 10; i++) cv.rect(bx + 2, by - 11 + i, bx + 2 + Math.round(i * 0.6), by - 11 + i, SNOW);
+    return { px: cv.px, name: 'Lighthouse' };
+  }
+
+  function paintLake(rng) {
+    const cv = newCanvas();
+    const sunset = rng() < 0.5;
+    const A = sunset ? 1 : 10, B = sunset ? 3 : 11, SUN = sunset ? 4 : 12;
+    const MTN = 14, SNOW = 12, PINE = 7, WATER = sunset ? 8 : 9;
+    cv.sky(rng, A, B, 14, 22);
+    cv.disc(Rand.int(rng, 8, 56), Rand.int(rng, 6, 12), Rand.int(rng, 4, 5), SUN);
+    const hz = Rand.int(rng, 36, 40);
+
+    // Mountains with snow caps.
+    const raw = ridgeLine(rng, 0, 10, Rand.range(rng, 0.5, 0.62));
+    const lo = Math.min.apply(null, raw);
+    const hi = Math.max.apply(null, raw);
+    const peak = Rand.int(rng, 10, 16);
+    const valley = Rand.int(rng, 26, 32);
+    const snowLine = peak + Rand.int(rng, 4, 6);
+    for (let x = 0; x < PW; x++) {
+      const top = Math.round(peak + ((raw[x] - lo) / (hi - lo || 1)) * (valley - peak));
+      for (let y = top; y < hz; y++) cv.put(x, y, y < snowLine + (x % 3 === 0 ? 1 : 0) ? SNOW : MTN);
+    }
+    // Pine shoreline.
+    for (let tx = Rand.int(rng, 0, 4); tx < PW; tx += Rand.int(rng, 4, 7)) {
+      const th = Rand.int(rng, 6, 12);
+      for (let i = 0; i <= th; i++) {
+        const half = Math.round(i * 0.35);
+        cv.rect(tx - half, hz - th + i, tx + half, hz - th + i, PINE);
+      }
+    }
+    // Water with a rippled mirror image of everything above the shore.
+    for (let y = hz; y < PH; y++) {
+      const src = hz - (y - hz) - 1;
+      for (let x = 0; x < PW; x++) {
+        const c = src >= 0 ? cv.px[src * PW + x] : WATER;
+        const ripple = (y - hz) % 4 === 3 || c === A || c === B;
+        cv.px[y * PW + x] = ripple ? WATER : c;
+      }
+    }
+    return { px: cv.px, name: 'Mountain lake' };
+  }
+
+  function paintPyramids(rng) {
+    const cv = newCanvas();
+    const SKY = 10, ICE = 11, SUN = 12, DUNE = 3, LIT = 4, SHADE = 2, CACTUS = 6;
+    cv.sky(rng, SKY, ICE, 16, 24);
+    cv.disc(Rand.int(rng, 8, 56), Rand.int(rng, 6, 12), Rand.int(rng, 4, 6), SUN);
+    const dune = hillLine(rng, Rand.int(rng, 32, 36), Rand.range(rng, 2, 4), 1);
+    for (let x = 0; x < PW; x++) cv.rect(x, dune[x], x, PH - 1, DUNE);
+
+    // Pyramids, back to front: lit left face, shaded right face.
+    const n = Rand.int(rng, 2, 3);
+    const groundY = Rand.int(rng, 48, 52);
+    for (let k = 0; k < n; k++) {
+      const half = Rand.int(rng, 9, 16);
+      const cx = Rand.int(rng, half - 4, PW - half + 4);
+      const base = groundY - Rand.int(rng, 0, 4) + k * 2;
+      for (let y = base - half; y <= base; y++) {
+        const w = y - (base - half);
+        cv.rect(cx - w, y, cx, y, LIT);
+        cv.rect(cx + 1, y, cx + w, y, SHADE);
+      }
+    }
+    const ground = hillLine(rng, groundY + 2, 1.2, 0.5);
+    for (let x = 0; x < PW; x++) cv.rect(x, ground[x], x, PH - 1, LIT);
+    // Cacti.
+    for (let k = Rand.int(rng, 2, 4); k > 0; k--) {
+      const tx = Rand.int(rng, 2, 60);
+      const base = ground[tx] + Rand.int(rng, 3, 8);
+      const h = Rand.int(rng, 6, 10);
+      cv.rect(tx, base - h, tx + 1, base, CACTUS);
+      cv.rect(tx - 3, base - h + 3, tx - 2, base - h + 5, CACTUS);
+      cv.rect(tx - 3, base - h + 5, tx, base - h + 6, CACTUS);
+    }
+    return { px: cv.px, name: 'Pyramids' };
+  }
+
+  function paintIsland(rng) {
+    const cv = newCanvas();
+    const SKY = 10, ICE = 11, SUN = 4, SNOW = 12, SEA = 9, SAND = 4, TRUNK = 3, LEAF = 6, NUT = 15;
+    cv.sky(rng, SKY, ICE, 10, 18);
+    cv.disc(Rand.int(rng, 8, 56), Rand.int(rng, 6, 12), Rand.int(rng, 4, 6), SUN);
+    for (let k = Rand.int(rng, 1, 3); k > 0; k--) cv.cloud(rng, Rand.int(rng, 6, 58), Rand.int(rng, 6, 20), SNOW);
+    const hz = Rand.int(rng, 28, 34);
+    cv.rect(0, hz, PW - 1, PH - 1, SEA);
+
+    // Island: a sandy dome.
+    const ix = Rand.int(rng, 22, 42);
+    const iy = Rand.int(rng, 50, 54);
+    const rx = Rand.int(rng, 16, 22);
+    const ry = Rand.int(rng, 6, 9);
+    for (let y = iy - ry; y <= Math.min(PH - 1, iy + 2); y++)
+      for (let x = ix - rx; x <= ix + rx; x++)
+        if (((x - ix) * (x - ix)) / (rx * rx) + ((y - iy) * (y - iy)) / (ry * ry) <= 1) cv.put(x, y, SAND);
+    cv.waves(rng, hz + 3, PH - 1, ICE, (x, y) => cv.px[y * PW + x] === SAND);
+
+    // Palm trees: curved trunk, drooping fronds, coconuts.
+    const palms = Rand.int(rng, 1, 2);
+    for (let p = 0; p < palms; p++) {
+      const bx = ix + Rand.int(rng, -rx + 6, rx - 6);
+      const by = iy - ry + 2;
+      const h = Rand.int(rng, 16, 22);
+      const bend = Rand.range(rng, -6, 6);
+      let tx = bx;
+      let ty = by;
+      for (let i = 0; i <= h; i++) {
+        tx = bx + Math.round((bend * i * i) / (h * h));
+        ty = by - i;
+        cv.rect(tx - 1, ty, tx + 1, ty, TRUNK);
+      }
+      for (const a of [-2.8, -2.2, -1.6, -1.0, -0.35]) {
+        const len = Rand.int(rng, 9, 13);
+        for (let t = 0; t <= len; t++) {
+          const fx = tx + Math.cos(a) * t;
+          const fy = ty + Math.sin(a) * t + (t * t) / 12;
+          cv.rect(fx - 1, fy - 1, fx, fy, LEAF);
+        }
+      }
+      cv.rect(tx - 2, ty + 1, tx - 1, ty + 2, NUT);
+      cv.rect(tx + 1, ty + 1, tx + 2, ty + 2, NUT);
+    }
+    return { px: cv.px, name: 'Island' };
+  }
+
+  const SCENES = [
+    paintLandscape,
+    paintVillage,
+    paintCity,
+    paintLighthouse,
+    paintLake,
+    paintPyramids,
+    paintIsland,
+  ];
+
+  /** Pick a scene type, maybe mirror it, and halve it to the 32x32 board. */
+  function paintScene(rng) {
+    const scene = Rand.pick(rng, SCENES)(rng);
+    if (rng() < 0.5) {
+      for (let y = 0; y < PH; y++) {
+        const row = scene.px.subarray(y * PW, (y + 1) * PW);
+        row.reverse();
+      }
+    }
+    return { pixels: halve(scene.px), theme: scene.name };
   }
 
   /**
@@ -609,15 +994,33 @@
    * whenever nothing can eat, place the column top that comes earliest in the
    * plan. Returns true on a win.
    */
-  function solveLevel(colours, queue, columns) {
-    const s = Rules.newState(queue.length, columns);
+  function solveLevel(colours, queue, columns, slotCount = SLOT_COUNT) {
+    return !!solveStats(colours, queue, columns, slotCount);
+  }
+
+  /**
+   * Like solveLevel, but on a win also reports how hard the solution leans on
+   * the slots: `peak` = most slots in use at once, `idle` = average number of
+   * parked (non-eating) slots per tick. Returns null if the solution fails.
+   */
+  function solveStats(colours, queue, columns, slotCount = SLOT_COUNT) {
+    const s = Rules.newState(queue.length, columns, slotCount);
+    let peak = 0;
+    let idle = 0;
+    let ticks = 0;
     for (let guard = 0; guard < N * 2 + queue.length; guard++) {
       const st = Rules.status(colours, s);
-      if (st !== 'playing') return st === 'won';
-      if (Rules.canProgress(colours, s)) Rules.step(colours, s, null, null);
-      else if (Rules.place(queue, s, solutionPick(queue, s)) < 0) return false;
+      if (st !== 'playing') return st === 'won' ? { peak, idle: idle / Math.max(1, ticks) } : null;
+      if (Rules.canProgress(colours, s)) {
+        for (let i = 0; i < s.slots.length; i++) if (s.slots[i] && !Rules.canEat(colours, s, i)) idle++;
+        ticks++;
+        Rules.step(colours, s, null, null);
+      } else {
+        if (Rules.place(queue, s, solutionPick(queue, s)) < 0) return null;
+        peak = Math.max(peak, s.slots.filter(Boolean).length);
+      }
     }
-    return false;
+    return null;
   }
 
   /** 6-8 distinct colours, none of them negligible. */
@@ -630,6 +1033,9 @@
 
   function generateLevel(seed, diffKey) {
     const diff = DIFFICULTIES[diffKey];
+    const slotCount = diff.slots || SLOT_COUNT;
+    const [lo, hi] = diff.peak;
+    let fallback = null; // closest miss, used only if no picture hits the target
     for (let attempt = 0; attempt < 50; attempt++) {
       const s = (seed + Math.imul(attempt, 0x9e3779b1)) >>> 0;
       const rng = mulberry32(s);
@@ -637,11 +1043,14 @@
       if (!sceneOk(scene.pixels)) continue;
       const colours = scene.pixels;
 
+      // Deal several times and keep the solvable deal whose solution's slot
+      // use is closest to the difficulty's `peak` range. When the range
+      // reaches the slot count, prefer deals with more parking.
       const plan = planPackages(colours, diff, rng);
-      let level = null;
-      for (let tryQ = 0; tryQ < 40 && !level; tryQ++) {
-        // Ease off the pulls if a picture keeps producing unsolvable columns.
-        const d = tryQ < 25 ? diff : Object.assign({}, diff, { pulls: Math.floor(diff.pulls / 2) });
+      let best = null;
+      for (let tryQ = 0; tryQ < 30; tryQ++) {
+        // Ease off the pulls gradually if a picture keeps producing unsolvable columns.
+        const d = tryQ < 10 ? diff : Object.assign({}, diff, { pulls: Math.round(diff.pulls * (1 - (tryQ - 9) / 21)) });
         const planCols = dealColumns(plan.length, d, rng);
         const queue = [];
         const columns = planCols.map((col, b) =>
@@ -650,9 +1059,14 @@
             return queue.length - 1;
           })
         );
-        if (solveLevel(colours, queue, columns)) level = { queue, columns };
+        const st = solveStats(colours, queue, columns, slotCount);
+        if (!st) continue;
+        const off = st.peak < lo ? lo - st.peak : st.peak > hi ? st.peak - hi : 0;
+        const score = off * 10 + (hi >= slotCount ? 1 - st.idle : 0);
+        if (!best || score < best.score) best = { score, off, queue, columns };
+        if (off === 0 && (hi < slotCount || tryQ >= 12)) break;
       }
-      if (!level) continue;
+      if (!best) continue;
 
       // Colour legend ordered top-to-bottom by average height (sky first).
       const sumY = new Array(PALETTE.length).fill(0);
@@ -665,17 +1079,20 @@
       for (let c = 0; c < PALETTE.length; c++) if (cnt[c]) colourList.push(c);
       colourList.sort((a, b) => sumY[a] / cnt[a] - sumY[b] / cnt[b]);
 
-      return {
+      const level = {
         seed: seed >>> 0,
         theme: scene.theme,
         diffKey,
         colours,
         colourList,
-        queue: level.queue,
-        columns: level.columns,
+        slots: slotCount,
+        queue: best.queue,
+        columns: best.columns,
       };
+      if (best.off === 0) return level;
+      if (!fallback || best.score < fallback.score) fallback = { score: best.score, level };
     }
-    return null;
+    return fallback ? fallback.level : null;
   }
 
   // ===========================================================================
@@ -691,7 +1108,7 @@
     }
 
     restart() {
-      this.state = Rules.newState(this.queue.length, this.level.columns);
+      this.state = Rules.newState(this.queue.length, this.level.columns, this.level.slots);
       this.history = [];
       this.status = 'playing';
     }
@@ -1413,7 +1830,7 @@
 
   // Exports for headless testing (node); the browser just boots the app.
   const api = {
-    W, H, N, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer,
+    W, H, N, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer, solveStats,
     generateLevel, solveLevel, solutionPick, paintScene, mulberry32,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
