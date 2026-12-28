@@ -34,11 +34,12 @@
   // 1. CONFIG & PALETTE
   // ===========================================================================
 
-  const W = 64;
-  const H = 64;
+  const W = 32; // board size (the picture is painted at 64x64, then halved)
+  const H = 32;
   const N = W * H;
   const SLOT_COUNT = 4;
-  const VISIBLE = 3; // packages that can be placed at once
+  const COLUMNS = 4; // independent package columns, one under each slot
+  const UPCOMING = 2; // greyed packages shown under each column's top package
   const TAU = Math.PI * 2;
   const EAT_RATE = 10; // pixels per second, per slot, at 1x speed
 
@@ -62,17 +63,18 @@
     { hex: '#333c57', name: 'Shadow' },
   ];
 
-  // shuffle   = local reordering of the queue (never hides the next package
-  //             of the known solution behind the 3 visible ones)
-  // pulls     = packages pulled far forward in the queue. They're usually
+  // spread    = how scattered the solution's order is across the columns
+  //             (0 = dealt round-robin, so the 4 tops are always close to
+  //             what the solution needs next)
+  // pulls     = packages moved up near the top of a column. They're usually
   //             colours that are still buried, so they have to be parked in a
   //             slot to get past them. That's what makes slot management matter.
-  // pullDist  = how many places forward a pulled package jumps
+  // pullDist  = how many places up a column a pulled package jumps
   // minPkg/maxPkg = package size range in pixels
   const DIFFICULTIES = {
-    easy: { label: 'Easy', shuffle: 1, pulls: 0, pullDist: [0, 0], minPkg: 32, maxPkg: 96 },
-    normal: { label: 'Normal', shuffle: 2, pulls: 6, pullDist: [10, 40], minPkg: 24, maxPkg: 80 },
-    hard: { label: 'Hard', shuffle: 4, pulls: 14, pullDist: [15, 60], minPkg: 16, maxPkg: 72 },
+    easy: { label: 'Easy', spread: 0, pulls: 0, pullDist: [0, 0], minPkg: 10, maxPkg: 28 },
+    normal: { label: 'Normal', spread: 0.3, pulls: 3, pullDist: [3, 10], minPkg: 8, maxPkg: 24 },
+    hard: { label: 'Hard', spread: 0.9, pulls: 10, pullDist: [4, 14], minPkg: 6, maxPkg: 20 },
   };
 
   // ===========================================================================
@@ -180,15 +182,18 @@
   };
 
   // Package & slot rules on a plain state object, shared by the generator,
-  // the tests and the game. A level's queue is an array of packages
-  // { c, n, plan } in queue order (plan = position in the known solution).
+  // the tests and the game. A level has `queue`, an array of packages
+  // { c, n, plan, col } (plan = position in the known solution), and
+  // `columns`, one array of queue indices per column, top first. Only the top
+  // package of each column can be placed; the columns are independent.
   const Rules = {
-    newState(queueLength) {
+    newState(queueLength, columns) {
       return {
         bottom: Board.fullBottom(),
         slots: new Array(SLOT_COUNT).fill(null),
         placed: new Uint8Array(queueLength),
         placedCount: 0,
+        cols: columns, // static, shared (never mutated)
       };
     },
 
@@ -198,13 +203,31 @@
         slots: s.slots.map((sl) => sl && Object.assign({}, sl)),
         placed: s.placed.slice(),
         placedCount: s.placedCount,
+        cols: s.cols,
       };
+    },
+
+    /** Position of the top unplaced package in column b (= its length if empty). */
+    topPos(s, b) {
+      const col = s.cols[b];
+      let i = 0;
+      while (i < col.length && s.placed[col[i]]) i++;
+      return i;
+    },
+
+    /** Queue index of column b's top package, or -1 if the column is empty. */
+    top(s, b) {
+      const i = Rules.topPos(s, b);
+      return i < s.cols[b].length ? s.cols[b][i] : -1;
     },
 
     /** Queue indices of the packages that can be placed right now. */
     visible(s) {
       const out = [];
-      for (let k = 0; k < s.placed.length && out.length < VISIBLE; k++) if (!s.placed[k]) out.push(k);
+      for (let b = 0; b < s.cols.length; b++) {
+        const k = Rules.top(s, b);
+        if (k >= 0) out.push(k);
+      }
       return out;
     },
 
@@ -270,9 +293,14 @@
   // 4. SCENE PAINTER
   //
   // Paints a target landscape (sky, sun/moon, clouds, mountains, hills, and
-  // land with trees or water with a reflection). The picture is used as-is:
-  // the generator fits the package sizes to it, never the other way round.
+  // land with trees or water with a reflection) at 64x64, then halves it to
+  // the 32x32 board. The picture is used as-is: the generator fits the
+  // package sizes to it, never the other way round.
   // ===========================================================================
+
+  const PW = 64; // painting resolution
+  const PH = 64;
+  const PN = PW * PH;
 
   const THEMES = [
     { name: 'Meadow', skyA: 10, skyB: 11, orb: 4, cloud: 12, far: 14, near: 6, low: 5, detail: 7, kind: 'land', tree: 'pine', snow: true },
@@ -283,7 +311,7 @@
     { name: 'Tundra', skyA: 8, skyB: 9, orb: 11, cloud: 12, far: 13, near: 14, low: 12, detail: 7, kind: 'land', tree: 'pine', snow: true },
   ];
 
-  /** 1D midpoint displacement: returns W integer heights. */
+  /** 1D midpoint displacement: returns PW integer heights. */
   function ridgeLine(rng, base, amp, rough) {
     const size = 64;
     const h = new Array(size + 1);
@@ -299,14 +327,14 @@
       step = half;
       scale *= rough;
     }
-    return h.slice(0, W).map(Math.round);
+    return h.slice(0, PW).map(Math.round);
   }
 
   function paintScene(rng) {
     const th = Rand.pick(rng, THEMES);
-    const px = new Uint8Array(N);
+    const px = new Uint8Array(PN);
     const put = (x, y, c) => {
-      if (x >= 0 && x < W && y >= 0 && y < H) px[y * W + x] = c;
+      if (x >= 0 && x < PW && y >= 0 && y < PH) px[y * PW + x] = c;
     };
 
     // Sky: two bands separated by a wavy line.
@@ -314,9 +342,9 @@
     const sa = Rand.range(rng, 0.6, 2.2);
     const sf = Rand.range(rng, 0.08, 0.22);
     const sp = Rand.range(rng, 0, TAU);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        px[y * W + x] = y < sb + Math.round(sa * Math.sin(x * sf + sp)) ? th.skyA : th.skyB;
+    for (let y = 0; y < PH; y++) {
+      for (let x = 0; x < PW; x++) {
+        px[y * PW + x] = y < sb + Math.round(sa * Math.sin(x * sf + sp)) ? th.skyA : th.skyB;
       }
     }
 
@@ -354,7 +382,7 @@
       }
     }
 
-    const horizon = th.kind === 'water' ? Rand.int(rng, 44, 50) : H;
+    const horizon = th.kind === 'water' ? Rand.int(rng, 44, 50) : PH;
 
     // Far mountains (+ snow caps).
     // Normalise the ridge so peaks and valleys always land in a sensible band.
@@ -366,7 +394,7 @@
     const far = rawRidge.map((v) => Math.round(peakY + ((v - rMin) / (rMax - rMin || 1)) * (valleyY - peakY)));
     const peak = Math.min.apply(null, far);
     const snowLine = Math.max(peak, 6) + Rand.int(rng, 3, 6);
-    for (let x = 0; x < W; x++) {
+    for (let x = 0; x < PW; x++) {
       const top = Math.max(6, Math.min(far[x], horizon - 1));
       for (let y = top; y < horizon; y++) {
         const snowy = th.snow && y < snowLine + (x % 3 === 0 ? 1 : 0);
@@ -382,7 +410,7 @@
     const p2 = Rand.range(rng, 0, TAU);
     const a1 = Rand.range(rng, 2, 5);
     const a2 = Rand.range(rng, 0.5, 1.5);
-    for (let x = 0; x < W; x++) {
+    for (let x = 0; x < PW; x++) {
       const top = Math.round(nearBase + a1 * Math.sin(x * f1 + p1) + a2 * Math.sin(x * f2 + p2));
       for (let y = Math.max(top, 8); y < horizon; y++) put(x, y, th.near);
     }
@@ -392,9 +420,9 @@
     // strip). That way, eating the big region carries on into the feature,
     // which gives bigger, more satisfying packages.
     if (th.kind === 'water') {
-      for (let y = horizon; y < H; y++) for (let x = 0; x < W; x++) put(x, y, th.low);
+      for (let y = horizon; y < PH; y++) for (let x = 0; x < PW; x++) put(x, y, th.low);
       // Reflection: one connected, shimmering pillar widening towards the viewer.
-      for (let y = horizon; y < H; y++) {
+      for (let y = horizon; y < PH; y++) {
         const w = Math.floor((y - horizon) * 0.3) + ((y - horizon) % 2 ? 0 : 1) + Rand.int(rng, 0, 1);
         const shift = Rand.int(rng, -1, 1);
         for (let x = ox - w + shift; x <= ox + w + shift; x++) put(x, y, th.detail);
@@ -405,18 +433,18 @@
       const fb = Rand.int(rng, 48, 52);
       const ff = Rand.range(rng, 0.08, 0.2);
       const fp = Rand.range(rng, 0, TAU);
-      for (let x = 0; x < W; x++) {
+      for (let x = 0; x < PW; x++) {
         const top = Math.round(fb + 1.5 * Math.sin(x * ff + fp));
-        for (let y = top; y < H; y++) put(x, y, th.low);
+        for (let y = top; y < PH; y++) put(x, y, th.low);
       }
       // Foreground strip in the detail colour; trees/cacti rise out of it.
       const gb = Rand.int(rng, 57, 60);
       const gf = Rand.range(rng, 0.1, 0.25);
       const gp = Rand.range(rng, 0, TAU);
       const ground = [];
-      for (let x = 0; x < W; x++) {
+      for (let x = 0; x < PW; x++) {
         ground[x] = Math.round(gb + 1.2 * Math.sin(x * gf + gp));
-        for (let y = ground[x]; y < H; y++) put(x, y, th.detail);
+        for (let y = ground[x]; y < PH; y++) put(x, y, th.detail);
       }
       const count = Rand.int(rng, 3, 7);
       for (let k = 0; k < count; k++) {
@@ -446,7 +474,37 @@
       }
     }
 
-    return { pixels: px, theme: th.name };
+    return { pixels: halve(px), theme: th.name };
+  }
+
+  /**
+   * 64x64 -> 32x32: each 2x2 block becomes its most common colour. Ties go to
+   * the colour that is rarer in the whole picture, so thin details (tree
+   * tips, the edge of the sun) survive instead of melting into the sky.
+   */
+  function halve(px) {
+    const total = new Array(PALETTE.length).fill(0);
+    for (let i = 0; i < PN; i++) total[px[i]]++;
+    const out = new Uint8Array(N);
+    const votes = new Array(PALETTE.length).fill(0);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const cells = [
+          px[2 * y * PW + 2 * x],
+          px[2 * y * PW + 2 * x + 1],
+          px[(2 * y + 1) * PW + 2 * x],
+          px[(2 * y + 1) * PW + 2 * x + 1],
+        ];
+        for (const c of cells) votes[c]++;
+        let best = cells[0];
+        for (const c of cells) {
+          if (votes[c] > votes[best] || (votes[c] === votes[best] && total[c] < total[best])) best = c;
+        }
+        for (const c of cells) votes[c] = 0;
+        out[y * W + x] = best;
+      }
+    }
+    return out;
   }
 
   // ===========================================================================
@@ -460,15 +518,15 @@
   // So every package in the plan drains completely the moment it's placed, and
   // the plan can never wait or get stuck.
   //
-  // The queue is that plan, first shuffled locally (never hiding the plan's
-  // next package behind the 3 visible ones), then with a few packages pulled
-  // far forward. Those have to be parked in slots until their colour is
-  // exposed, which is where the puzzle comes from.
+  // The plan is dealt into 4 columns in order, so following the plan only
+  // ever needs column tops. Then a few packages needed much later are moved
+  // up near the top of a column. Those have to be parked in slots until their
+  // colour is exposed, which is where the puzzle comes from.
   //
-  // Every queue is then played with the real rules using the hint strategy:
-  // whenever nothing is eating, place the visible package that comes earliest
-  // in the plan. Queues that this strategy can't clear are thrown away, so the
-  // hint button always leads to a win.
+  // Every level is then played with the real rules using the hint strategy:
+  // whenever nothing is eating, place the column top that comes earliest in
+  // the plan. Levels this strategy can't clear are thrown away, so the hint
+  // button always leads to a win.
   // ===========================================================================
 
   function planPackages(colours, diff, rng) {
@@ -490,7 +548,7 @@
       let bestReach = 0;
       for (const c of Board.exposedColours(colours, bottom)) {
         const r = Board.reach(colours, bottom, c, diff.maxPkg);
-        const score = lowest[c] + Math.min(r, 40) / 5 + rng() * 4;
+        const score = lowest[c] + Math.min(r, 20) / 4 + rng() * 2;
         if (score > bestScore) {
           bestScore = score;
           best = c;
@@ -509,41 +567,37 @@
   }
 
   /**
-   * Shuffle plan order 0..n-1 with random adjacent swaps. A swap is rejected
-   * if it would put more than VISIBLE-1 later-plan packages in front of a
-   * package, because then that package could be hidden when it's due.
+   * Deal the plan into COLUMNS columns, in plan order. Dealt like this, the
+   * plan's next package is always on top of its column, because everything
+   * above it comes earlier in the plan. Then `pulls` packages that are needed
+   * much later are moved up near the top of a column. Those block their
+   * column until they're parked in a slot.
    */
-  function shuffleQueue(n, amount, rng) {
-    const order = [];
-    for (let i = 0; i < n; i++) order.push(i);
-    const swaps = Math.round(n * amount);
-    for (let t = 0; t < swaps; t++) {
-      const a = Rand.int(rng, 0, n - 2);
-      const x = order[a];
-      const y = order[a + 1];
-      if (y > x) {
-        let ahead = 1; // y would now be in front of x
-        for (let b = 0; b < a; b++) if (order[b] > x) ahead++;
-        if (ahead > VISIBLE - 1) continue;
-      }
-      order[a] = y;
-      order[a + 1] = x;
+  function dealColumns(planLength, diff, rng) {
+    const cols = [];
+    for (let b = 0; b < COLUMNS; b++) cols.push([]);
+    for (let p = 0; p < planLength; p++) {
+      // Mostly deal to the shortest column (round-robin keeps the 4 tops
+      // close to the plan's next packages). With probability `spread`, deal
+      // to a random column instead, which scatters the order across columns.
+      let b = 0;
+      for (let i = 1; i < COLUMNS; i++) if (cols[i].length < cols[b].length) b = i;
+      if (rng() < diff.spread) b = Rand.int(rng, 0, COLUMNS - 1);
+      cols[b].push(p);
     }
-    return order;
-  }
-
-  /** Pull `count` random packages forward by a random distance. */
-  function pullForward(order, diff, rng) {
     for (let t = 0; t < diff.pulls; t++) {
-      const from = Rand.int(rng, Math.floor(order.length * 0.15), order.length - 1);
-      const to = Math.max(0, from - Rand.int(rng, diff.pullDist[0], diff.pullDist[1]));
-      const [p] = order.splice(from, 1);
-      order.splice(to, 0, p);
+      const a = Rand.int(rng, 0, COLUMNS - 1);
+      if (cols[a].length < 2) continue;
+      const from = Rand.int(rng, Math.floor(cols[a].length * 0.3), cols[a].length - 1);
+      const [p] = cols[a].splice(from, 1);
+      const b = Rand.int(rng, 0, COLUMNS - 1);
+      const to = Math.max(0, Math.min(cols[b].length, from - Rand.int(rng, diff.pullDist[0], diff.pullDist[1])));
+      cols[b].splice(to, 0, p);
     }
-    return order;
+    return cols;
   }
 
-  /** The hint rule: the visible package that comes earliest in the plan. */
+  /** The hint rule: the column top that comes earliest in the plan. */
   function hintPick(queue, s) {
     let best = -1;
     for (const k of Rules.visible(s)) if (best < 0 || queue[k].plan < queue[best].plan) best = k;
@@ -554,8 +608,8 @@
    * Play the level with the hint strategy: let the slots eat, and whenever
    * nothing can eat, place the hinted package. Returns true on a win.
    */
-  function solveWithHints(colours, queue) {
-    const s = Rules.newState(queue.length);
+  function solveWithHints(colours, queue, columns) {
+    const s = Rules.newState(queue.length, columns);
     for (let guard = 0; guard < N * 2 + queue.length; guard++) {
       const st = Rules.status(colours, s);
       if (st !== 'playing') return st === 'won';
@@ -570,7 +624,7 @@
     const counts = new Array(PALETTE.length).fill(0);
     for (let i = 0; i < N; i++) counts[px[i]]++;
     const used = counts.filter((n) => n > 0);
-    return used.length >= 6 && used.length <= 8 && Math.min.apply(null, used) >= 24;
+    return used.length >= 6 && used.length <= 8 && Math.min.apply(null, used) >= 6;
   }
 
   function generateLevel(seed, diffKey) {
@@ -583,15 +637,21 @@
       const colours = scene.pixels;
 
       const plan = planPackages(colours, diff, rng);
-      let queue = null;
-      for (let tryQ = 0; tryQ < 40 && !queue; tryQ++) {
-        // Ease off the pulls if a picture keeps producing unsolvable queues.
+      let level = null;
+      for (let tryQ = 0; tryQ < 40 && !level; tryQ++) {
+        // Ease off the pulls if a picture keeps producing unsolvable columns.
         const d = tryQ < 25 ? diff : Object.assign({}, diff, { pulls: Math.floor(diff.pulls / 2) });
-        const order = pullForward(shuffleQueue(plan.length, d.shuffle, rng), d, rng);
-        const q = order.map((p) => ({ c: plan[p].c, n: plan[p].n, plan: p }));
-        if (solveWithHints(colours, q)) queue = q;
+        const planCols = dealColumns(plan.length, d, rng);
+        const queue = [];
+        const columns = planCols.map((col, b) =>
+          col.map((p) => {
+            queue.push({ c: plan[p].c, n: plan[p].n, plan: p, col: b });
+            return queue.length - 1;
+          })
+        );
+        if (solveWithHints(colours, queue, columns)) level = { queue, columns };
       }
-      if (!queue) continue;
+      if (!level) continue;
 
       // Colour legend ordered top-to-bottom by average height (sky first).
       const sumY = new Array(PALETTE.length).fill(0);
@@ -604,7 +664,15 @@
       for (let c = 0; c < PALETTE.length; c++) if (cnt[c]) colourList.push(c);
       colourList.sort((a, b) => sumY[a] / cnt[a] - sumY[b] / cnt[b]);
 
-      return { seed: seed >>> 0, theme: scene.theme, diffKey, colours, colourList, queue };
+      return {
+        seed: seed >>> 0,
+        theme: scene.theme,
+        diffKey,
+        colours,
+        colourList,
+        queue: level.queue,
+        columns: level.columns,
+      };
     }
     return null;
   }
@@ -622,7 +690,7 @@
     }
 
     restart() {
-      this.state = Rules.newState(this.queue.length);
+      this.state = Rules.newState(this.queue.length, this.level.columns);
       this.history = [];
       this.status = 'playing';
     }
@@ -697,6 +765,7 @@
   const BG = '#0e0f1a';
   const BG_DOT = '#1a1c2e';
   const FADE_FRAMES = 12;
+  const PX = W / 64; // particle motion was tuned for a 64px board
 
   class Renderer {
     constructor(canvas, shakeEl) {
@@ -755,8 +824,8 @@
           this.particles.push({
             x: x + 0.5,
             y: y + 0.5,
-            vx: (Math.random() - 0.5) * 0.8,
-            vy: -Math.random() * 1.0 - 0.2,
+            vx: (Math.random() - 0.5) * 0.8 * PX,
+            vy: (-Math.random() * 1.0 - 0.2) * PX,
             life: 16 + Math.random() * 14,
             hex,
           });
@@ -802,7 +871,7 @@
       // Particles.
       const live = [];
       for (const p of this.particles) {
-        p.vy += 0.06;
+        p.vy += 0.06 * PX;
         p.x += p.vx;
         p.y += p.vy;
         p.life--;
@@ -890,7 +959,6 @@
     }
   }
 
-  const UPCOMING_SHOWN = 8; // greyed-out packages shown after the visible ones
 
   class Panel {
     constructor(els, handlers) {
@@ -925,47 +993,56 @@
     }
 
     /** Rebuild the queue row; only needed when the set of packages changes. */
+    /**
+     * Rebuild the package columns (one under each slot): the placeable top
+     * package, then the next UPCOMING packages greyed out, then a count of
+     * the rest. Only needed when the set of packages changes.
+     */
     buildQueue(game) {
       const q = this.els.queue;
       q.innerHTML = '';
       this.pkgEls.clear();
-      const vis = game.visible();
-      vis.forEach((k, j) => {
-        const p = game.queue[k];
-        const b = el(
-          'button',
-          'pkg',
-          '<span class="key">' + (j + 1) + '</span>' +
-            '<span class="sw"></span>' +
-            '<span class="pinfo"><span class="pn">×' + p.n + '</span>' +
-            '<span class="name">' + PALETTE[p.c].name + '</span>' +
-            '<span class="sub"></span></span>'
-        );
-        b.type = 'button';
-        b.querySelector('.sw').style.background = PALETTE[p.c].hex;
-        bindPreview(b, { pkg: k }, this.h.hover, () => this.h.place(k));
-        q.appendChild(b);
-        this.pkgEls.set(k, { root: b, sub: b.querySelector('.sub') });
-      });
-      if (!vis.length) q.appendChild(el('div', 'qempty', 'Queue empty: the slots finish the rest.'));
-
-      // Upcoming packages (not placeable yet).
-      let shown = 0;
-      let rest = 0;
-      const start = vis.length ? vis[vis.length - 1] + 1 : game.queue.length;
-      for (let k = start; k < game.queue.length; k++) {
-        if (game.state.placed[k]) continue;
-        if (shown === 0 && rest === 0) q.appendChild(el('div', 'divider'));
-        if (shown < UPCOMING_SHOWN) {
+      const s = game.state;
+      for (let col = 0; col < COLUMNS; col++) {
+        const colEl = el('div', 'col');
+        const list = game.level.columns[col];
+        const pos = Rules.topPos(s, col);
+        if (pos >= list.length) {
+          colEl.appendChild(el('div', 'colempty', 'empty'));
+        } else {
+          const k = list[pos];
           const p = game.queue[k];
-          const u = el('div', 'pkg upcoming', '<span class="sw"></span><span class="pn">' + p.n + '</span>');
-          u.querySelector('.sw').style.background = PALETTE[p.c].hex;
-          u.title = PALETTE[p.c].name + ' ×' + p.n;
-          q.appendChild(u);
-          shown++;
-        } else rest++;
+          const b = el(
+            'button',
+            'pkg',
+            '<span class="key">' + (col + 1) + '</span>' +
+              '<span class="sw"></span>' +
+              '<span class="pinfo"><span class="pn">×' + p.n + '</span>' +
+              '<span class="name">' + PALETTE[p.c].name + '</span>' +
+              '<span class="sub"></span></span>'
+          );
+          b.type = 'button';
+          b.querySelector('.sw').style.background = PALETTE[p.c].hex;
+          bindPreview(b, { pkg: k }, this.h.hover, () => this.h.place(k));
+          colEl.appendChild(b);
+          this.pkgEls.set(k, { root: b, sub: b.querySelector('.sub') });
+
+          for (let j = pos + 1; j <= pos + UPCOMING && j < list.length; j++) {
+            const u = game.queue[list[j]];
+            const d = el(
+              'div',
+              'pkg upcoming',
+              '<span class="sw"></span><span class="pn">×' + u.n + '</span>'
+            );
+            d.querySelector('.sw').style.background = PALETTE[u.c].hex;
+            d.title = PALETTE[u.c].name + ' ×' + u.n;
+            colEl.appendChild(d);
+          }
+          const rest = list.length - (pos + 1 + UPCOMING);
+          if (rest > 0) colEl.appendChild(el('div', 'more', '+' + rest + ' more'));
+        }
+        q.appendChild(colEl);
       }
-      if (rest) q.appendChild(el('div', 'more', '+' + rest));
     }
 
     buildLegend(game) {
@@ -1301,10 +1378,9 @@
       if (e.target && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && e.key === ' ') return;
       if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
       const k = e.key.toUpperCase();
-      if (k >= '1' && k <= String(VISIBLE)) {
-        const vis = this.game.visible();
-        const q = vis[Number(k) - 1];
-        if (q !== undefined) this.place(q);
+      if (k >= '1' && k <= String(COLUMNS)) {
+        const q = Rules.top(this.game.state, Number(k) - 1);
+        if (q >= 0) this.place(q);
         return;
       }
       if (k === 'Z' || k === 'BACKSPACE') return this.undo();
@@ -1322,8 +1398,8 @@
 
   // Exports for headless testing (node); the browser just boots the app.
   const api = {
-    W, H, N, VISIBLE, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer,
-    generateLevel, solveWithHints, paintScene, mulberry32,
+    W, H, N, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer,
+    generateLevel, solveWithHints, hintPick, paintScene, mulberry32,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document !== 'undefined') {

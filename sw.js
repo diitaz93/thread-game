@@ -6,7 +6,7 @@
  * each response refreshes the cache. When offline, the cached copy is used.
  * Bump CACHE when the list of files changes.
  */
-const CACHE = 'colour-decompose-v2';
+const CACHE = 'colour-decompose-v4';
 const FILES = [
   './',
   './index.html',

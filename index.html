@@ -159,12 +159,7 @@
     .bar { height: 7px; background: var(--bg); border: 1px solid #000; }
     .fill { display: block; height: 100%; width: 0; }
 
-    /* Package queue */
-    .queue-card {
-      background: var(--panel);
-      border: 2px solid var(--line);
-      padding: 8px;
-    }
+    /* Package columns: one under each slot, same grid so they line up. */
     .card-h {
       margin: 0 0 6px;
       font-size: 11px;
@@ -175,49 +170,49 @@
       justify-content: space-between;
       gap: 8px;
     }
-    .queue {
-      display: flex;
-      align-items: stretch;
-      gap: 6px;
-      overflow-x: auto;
-      padding-bottom: 2px;
-    }
+    .columns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; align-items: start; }
+    .col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .col .colempty, .col .more { color: var(--dim); font-size: 10px; text-align: center; padding: 2px 0; }
+    .col .colempty { border: 2px dashed var(--line); padding: 14px 0; }
     button { font: inherit; color: inherit; cursor: pointer; }
     button:disabled { cursor: default; }
     .pkg {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 6px;
       text-align: left;
       background: var(--panel-2);
       border: 2px solid var(--line);
-      padding: 5px 7px;
-      flex: none;
+      padding: 6px;
+      min-width: 0;
+      min-height: 52px;
       box-shadow: 0 3px 0 #000;
     }
-    .pkg .sw { width: 26px; height: 26px; }
-    .pkg .pinfo { display: flex; flex-direction: column; }
+    .pkg .key { position: absolute; top: -1px; right: -1px; min-width: 14px; height: 14px; font-size: 9px; }
+    .pkg .sw { width: 24px; height: 24px; }
+    .pkg .pinfo { display: flex; flex-direction: column; min-width: 0; }
     .pkg .pn { font-weight: bold; font-size: 15px; color: var(--accent); }
-    .pkg .name { font-size: 10px; }
-    .pkg .sub { font-size: 10px; color: var(--dim); }
+    .pkg .name, .pkg .sub { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pkg .sub { color: var(--dim); }
     .pkg.exposed .sub { color: var(--good); }
     .pkg.buried .sub { color: var(--bad); }
     .pkg:hover:not(:disabled):not(.upcoming) { border-color: var(--accent); }
     .pkg:active:not(:disabled):not(.upcoming) { transform: translateY(2px); box-shadow: 0 1px 0 #000; }
     .pkg:disabled { opacity: 0.5; }
+    /* The next packages in this column, not placeable yet. Colours stay at
+       full strength so they're easy to read; "not usable yet" is shown by
+       the flat dashed frame, darker card and missing button shadow instead. */
     .pkg.upcoming {
-      flex-direction: column;
-      justify-content: center;
-      gap: 2px;
-      padding: 4px;
-      opacity: 0.45;
+      min-height: 0;
+      padding: 3px 6px;
+      background: var(--bg);
+      border: 2px dashed var(--line);
       box-shadow: none;
       cursor: default;
     }
-    .pkg.upcoming .sw { width: 16px; height: 16px; }
-    .pkg.upcoming .pn { font-size: 10px; color: var(--dim); font-weight: normal; }
-    .queue .more, .queue .qempty { align-self: center; color: var(--dim); padding: 0 4px; }
-    .divider { width: 2px; background: var(--line); flex: none; }
+    .pkg.upcoming .sw { width: 18px; height: 18px; border-width: 2px; }
+    .pkg.upcoming .pn { font-size: 12px; color: var(--text); font-weight: bold; }
 
     .hinted {
       border-color: var(--accent) !important;
@@ -294,17 +289,14 @@
       .slot { padding: 5px; }
       .slot .cnt { font-size: 16px; }
       .slot .sw { width: 18px; height: 18px; }
-      .queue-card { padding: 6px; }
       .card-h span:last-child { display: none; }
-      /* Row 1: the 3 placeable packages share the full width. Row 2: upcoming. */
-      .queue { flex-wrap: wrap; overflow-x: visible; }
-      .queue .divider { display: none; }
-      .pkg { min-height: 52px; padding: 5px; }
-      .pkg:not(.upcoming) { flex: 0 0 calc((100% - 12px) / 3); min-width: 0; }
-      .pkg.upcoming { flex: 1 1 0; min-width: 30px; min-height: 0; }
+      .columns { gap: 4px; }
+      .col { gap: 3px; }
+      .pkg { padding: 5px 4px; gap: 4px; }
       .pkg .key { display: none; }
-      .pkg .sw { width: 20px; height: 20px; }
-      .pkg .name, .pkg .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .pkg .sw { width: 16px; height: 16px; }
+      .pkg .pn { font-size: 13px; }
+      .pkg.upcoming { padding: 3px 4px; }
       .btn, .controls select { min-height: 44px; }
       .panel { gap: 8px; }
     }
@@ -323,7 +315,7 @@
     <section class="stage">
       <div class="frame-outer">
         <div class="frame" id="frame">
-          <canvas id="board" width="64" height="64" aria-label="Pixel-art image being decomposed"></canvas>
+          <canvas id="board" width="32" height="32" aria-label="Pixel-art image being decomposed"></canvas>
           <div class="overlay" id="overlay" hidden>
             <h2 id="ovTitle"></h2>
             <p id="ovText"></p>
@@ -337,16 +329,13 @@
 
       <div class="slots" id="slots" aria-label="Slots"></div>
 
-      <div class="queue-card">
-        <div class="card-h"><span>Packages</span><span>click or 1-3 to place · greyed = coming up</span></div>
-        <div class="queue" id="queue"></div>
-      </div>
+      <div class="columns" id="queue" aria-label="Package columns"></div>
     </section>
 
     <aside class="panel">
       <div class="card">
         <div class="stats">
-          <div class="stat"><div class="lbl">Pixels left</div><div class="val" id="left">4096</div></div>
+          <div class="stat"><div class="lbl">Pixels left</div><div class="val" id="left">1024</div></div>
           <div class="stat"><div class="lbl">Placed</div><div class="val" id="placed">0</div></div>
           <div class="stat"><div class="lbl">Time</div><div class="val" id="time">0:00</div></div>
         </div>
@@ -378,11 +367,13 @@
         <div id="legend"></div>
       </div>
       <p class="help">
-        Only the <b>lowest pixel of each column</b> can be eaten. Put one of the next 3 packages in a free
-        slot. It eats its colour one pixel at a time, bottom row first, left to right, and the count drops as
+        Only the <b>lowest pixel of each column</b> of the picture can be eaten. Packages wait in 4 columns
+        under the slots. Only the <b>top package</b> of each column can be used (click it or press 1-4); the
+        greyed ones below it come next, and each column moves on its own. A placed package goes into any free
+        slot and eats its colour one pixel at a time, bottom row first, left to right, and the count drops as
         it goes. Eating a pixel can expose the next one above it. A slot frees when its count hits 0. If none of
-        its colour is exposed, it <b>waits</b>. Some packages arrive long before their colour shows up, so
-        choose carefully which ones to park. If all four slots are waiting, you're stuck. Hover a package or
+        its colour is exposed, it <b>waits</b>. Some packages turn up long before their colour shows, blocking
+        their column, so choose carefully which ones to park. If all four slots are waiting, you're stuck. Hover a package or
         slot (or press and hold it on a touch screen) to preview what it would eat.
       </p>
     </aside>
