@@ -349,11 +349,16 @@
           <option value="hard">Hard</option>
         </select>
         <select id="speed" aria-label="Eating speed">
+          <option value="0.5">Speed 0.5×</option>
           <option value="1" selected>Speed 1×</option>
           <option value="2">Speed 2×</option>
           <option value="4">Speed 4×</option>
         </select>
-        <button class="btn primary" id="newBtn" type="button" style="grid-column: span 2">New image</button>
+        <select id="size" aria-label="Image size">
+          <option value="32" selected>Image 32×32</option>
+          <option value="64">Image 64×64</option>
+        </select>
+        <button class="btn primary" id="newBtn" type="button">New image</button>
       </div>
       <div class="card">
         <div class="card-h"><span>Colours left</span><span>green = exposed</span></div>

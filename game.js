@@ -34,14 +34,30 @@
   // 1. CONFIG & PALETTE
   // ===========================================================================
 
-  const W = 32; // board size (the picture is painted at 64x64, then halved)
-  const H = 32;
-  const N = W * H;
+  // Board size: 32x32 or 64x64. The picture is always painted at 64x64 and
+  // halved for 32x32. These change with setBoardSize() when a level of the
+  // other size is generated or loaded; everything reads them at call time.
+  const SIZES = [32, 64];
+  let W = 32;
+  let H = 32;
+  let N = W * H;
+  // Area relative to 32x32. Package sizes and the colour minimum scale with
+  // it, so a package covers the same share of the picture at either size.
+  // The eating speed scales with the side length instead (see EAT_RATE).
+  let AREA = 1;
+  function setBoardSize(size) {
+    W = H = size;
+    N = size * size;
+    AREA = N / 1024;
+  }
   const SLOT_COUNT = 4;
   const COLUMNS = 4; // independent package columns, one under each slot
   const UPCOMING = 2; // greyed packages shown under each column's top package
   const TAU = Math.PI * 2;
-  const EAT_RATE = 5; // pixels per second, per slot, at 1x speed
+  // Pixels per second, per slot, at 1x on a 64x64 image. Scaled by W / 64,
+  // so a 32x32 image eats 2.5/s: the eating moves along a row at the same
+  // speed on screen at either size.
+  const EAT_RATE = 5;
 
   // Fixed 16-colour retro palette (Sweetie 16).
   const PALETTE = [
@@ -859,7 +875,7 @@
         row.reverse();
       }
     }
-    return { pixels: halve(scene.px), theme: scene.name };
+    return { pixels: W === PW ? scene.px : halve(scene.px), theme: scene.name };
   }
 
   /**
@@ -933,7 +949,7 @@
       let bestReach = 0;
       for (const c of Board.exposedColours(colours, bottom)) {
         const r = Board.reach(colours, bottom, c, diff.maxPkg);
-        const score = lowest[c] + Math.min(r, 20) / 4 + rng() * 2;
+        const score = lowest[c] + Math.min(r, 20 * AREA) / (4 * AREA) + rng() * 2;
         if (score > bestScore) {
           bestScore = score;
           best = c;
@@ -1028,11 +1044,17 @@
     const counts = new Array(PALETTE.length).fill(0);
     for (let i = 0; i < N; i++) counts[px[i]]++;
     const used = counts.filter((n) => n > 0);
-    return used.length >= 6 && used.length <= 8 && Math.min.apply(null, used) >= 6;
+    return used.length >= 6 && used.length <= 8 && Math.min.apply(null, used) >= 6 * AREA;
   }
 
-  function generateLevel(seed, diffKey) {
-    const diff = DIFFICULTIES[diffKey];
+  function generateLevel(seed, diffKey, size = 32) {
+    setBoardSize(size);
+    // Same number of packages at either size: package sizes scale with area.
+    const base = DIFFICULTIES[diffKey];
+    const diff = Object.assign({}, base, {
+      minPkg: Math.round(base.minPkg * AREA),
+      maxPkg: Math.round(base.maxPkg * AREA),
+    });
     const slotCount = diff.slots || SLOT_COUNT;
     const [lo, hi] = diff.peak;
     let fallback = null; // closest miss, used only if no picture hits the target
@@ -1083,6 +1105,7 @@
         seed: seed >>> 0,
         theme: scene.theme,
         diffKey,
+        size,
         colours,
         colourList,
         slots: slotCount,
@@ -1101,6 +1124,7 @@
 
   class Game {
     constructor(level) {
+      setBoardSize(level.size || 32);
       this.level = level;
       this.colours = level.colours;
       this.queue = level.queue;
@@ -1179,25 +1203,29 @@
   // Plain background where pixels have been eaten.
   const BG = '#000000';
   const FADE_FRAMES = 12;
-  const PX = W / 64; // particle motion was tuned for a 64px board
 
   class Renderer {
     constructor(canvas, shakeEl) {
       this.canvas = canvas;
       this.shakeEl = shakeEl;
-      canvas.width = W;
-      canvas.height = H;
       this.ctx = canvas.getContext('2d');
       this.board = document.createElement('canvas');
-      this.board.width = W;
-      this.board.height = H;
       this.bctx = this.board.getContext('2d');
+      this.resize();
       this.reducedMotion =
         typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
       this.reset();
     }
 
+    /** Match the canvases to the current board size (32 or 64). */
+    resize() {
+      if (this.canvas.width === W && this.board.width === W) return;
+      this.canvas.width = this.board.width = W;
+      this.canvas.height = this.board.height = H;
+    }
+
     reset() {
+      this.resize();
       this.fades = [];
       this.particles = [];
       this.preview = null;
@@ -1227,6 +1255,7 @@
 
     /** Pixels just eaten: each flashes white and fades out, with a particle pop. */
     addPixels(indices, colours) {
+      const PX = W / 64; // particle motion was tuned for a 64px board
       for (const idx of indices) {
         const x = idx % W;
         const y = (idx / W) | 0;
@@ -1283,7 +1312,7 @@
       // Particles.
       const live = [];
       for (const p of this.particles) {
-        p.vy += 0.06 * PX;
+        p.vy += 0.06 * (W / 64);
         p.x += p.vx;
         p.y += p.vy;
         p.life--;
@@ -1559,6 +1588,7 @@
         newImg: $('newBtn'),
         diff: $('diff'),
         speed: $('speed'),
+        size: $('size'),
         overlay: $('overlay'),
         ovTitle: $('ovTitle'),
         ovText: $('ovText'),
@@ -1581,6 +1611,15 @@
         this.newLevel(randomSeed());
       });
       this.els.speed.addEventListener('change', () => (this.speed = Number(this.els.speed.value)));
+      this.els.size.addEventListener('change', () => {
+        this.size = Number(this.els.size.value);
+        try {
+          localStorage.setItem('cd-size', String(this.size));
+        } catch (e) {
+          /* storage blocked, ignore */
+        }
+        this.newLevel(randomSeed());
+      });
       this.els.ovA.addEventListener('click', () => this.overlayAction('a'));
       this.els.ovB.addEventListener('click', () => this.overlayAction('b'));
       document.addEventListener('keydown', (e) => this.onKey(e));
@@ -1598,10 +1637,21 @@
         this.hints = false;
       }
       this.showHintsState();
-      // Shareable URL: #<seed>-<difficulty>
-      const m = /^#(\d+)-(easy|normal|hard)$/.exec(location.hash);
+      // Shareable URL: #<seed>-<difficulty>[-64]. Without one, use the last
+      // image size chosen on this device.
+      const m = /^#(\d+)-(easy|normal|hard)(?:-(32|64))?$/.exec(location.hash);
       this.diffKey = m ? m[2] : 'normal';
       this.els.diff.value = this.diffKey;
+      let size = m && m[3] ? Number(m[3]) : 32; // links without a size are 32x32
+      if (!m) {
+        try {
+          size = Number(localStorage.getItem('cd-size')) || 32;
+        } catch (e) {
+          /* storage blocked, keep 32 */
+        }
+      }
+      this.size = SIZES.indexOf(size) >= 0 ? size : 32;
+      this.els.size.value = String(this.size);
       this.newLevel(m ? Number(m[1]) : randomSeed());
 
       const loop = (t) => {
@@ -1621,7 +1671,7 @@
 
     newLevel(seed) {
       let level = null;
-      for (let k = 0; !level && k < 20; k++) level = generateLevel(seed + k * 7777, this.diffKey);
+      for (let k = 0; !level && k < 20; k++) level = generateLevel(seed + k * 7777, this.diffKey, this.size);
       if (!level) {
         this.els.msg.textContent = 'Could not generate an image, try again.';
         return;
@@ -1631,10 +1681,10 @@
       this.panel.buildLegend(this.game);
       this.panel.buildQueue(this.game);
       this.els.info.textContent =
-        level.theme + ' · #' + level.seed + ' · ' + DIFFICULTIES[level.diffKey].label +
+        level.theme + ' · ' + level.size + '×' + level.size + ' · #' + level.seed + ' · ' + DIFFICULTIES[level.diffKey].label +
         ' · ' + level.queue.length + ' packages';
       try {
-        history.replaceState(null, '', '#' + level.seed + '-' + level.diffKey);
+        history.replaceState(null, '', '#' + level.seed + '-' + level.diffKey + (level.size === 64 ? '-64' : ''));
       } catch (e) {
         /* file:// or sandboxed, ignore */
       }
@@ -1728,7 +1778,7 @@
         this.elapsed += dt;
         this.panel.setTime(this.elapsed);
         if (g.canProgress()) {
-          this.acc += dt * EAT_RATE * this.speed;
+          this.acc += dt * EAT_RATE * (W / 64) * this.speed;
           let changed = false;
           let msg = null;
           for (let n = 0; this.acc >= 1 && n < 16; n++) {
@@ -1830,7 +1880,10 @@
 
   // Exports for headless testing (node); the browser just boots the app.
   const api = {
-    W, H, N, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer, solveStats,
+    get W() { return W; },
+    get H() { return H; },
+    get N() { return N; },
+    SIZES, setBoardSize, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer, solveStats,
     generateLevel, solveLevel, solutionPick, paintScene, mulberry32,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
