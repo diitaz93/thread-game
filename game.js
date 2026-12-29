@@ -9,7 +9,7 @@
  *   3. Board & package rules (pure functions, no DOM)
  *   4. Scene painter (procedural pixel-art landscape)
  *   5. Level generator (package queue, solvable by construction + verified)
- *   6. Game state (placing, real-time eating, undo, win/lose)
+ *   6. Game state (placing, real-time eating, win/lose)
  *   7. Renderer (canvas, fade animation, particles, shake)
  *   8. Panel (DOM: slots, package queue, stats)
  *   9. App bootstrap, game loop & input
@@ -1133,7 +1133,6 @@
 
     restart() {
       this.state = Rules.newState(this.queue.length, this.level.columns, this.level.slots);
-      this.history = [];
       this.status = 'playing';
     }
 
@@ -1159,7 +1158,6 @@
 
     place(k) {
       if (!this.canPlace(k)) return -1;
-      this.history.push(Rules.clone(this.state));
       const i = Rules.place(this.queue, this.state, k);
       this.refreshStatus();
       return i;
@@ -1175,13 +1173,6 @@
       return { removed, finished };
     }
 
-    /** Back to just before the last package was placed. */
-    undo() {
-      if (!this.history.length) return false;
-      this.state = this.history.pop();
-      this.refreshStatus();
-      return true;
-    }
 
     refreshStatus() {
       this.status = Rules.status(this.colours, this.state);
@@ -1194,6 +1185,78 @@
       return out;
     }
 
+  }
+
+  // ===========================================================================
+  // 6b. SCORING: MOMENTUM
+  //
+  // Momentum (0..1) measures how busy the slots are. It follows the share of
+  // slots that are eating (all four eating = 1), rising quickly and falling
+  // slowly, so a short gap between packages costs little but a slot left
+  // empty drains it. Placing a package that starts eating soon after its slot
+  // came free adds a boost (bigger the quicker the refill) that fades over a
+  // few seconds. So several small packages swapped in quickly beat one big
+  // package. The boost is capped below one slot's worth, so a full meter
+  // needs all four slots eating.
+  //
+  // Points per second = POINTS_RATE x momentum x speed^2 x difficulty bonus.
+  // One factor of speed is the faster eating; the second makes up for the
+  // game finishing sooner, so a whole game at 2x is worth about twice 1x.
+  // All times are real seconds.
+  // ===========================================================================
+
+  const MOMENTUM = {
+    rise: 0.5, // time constant while momentum climbs towards its target
+    fall: 2.0, // ... and while it drops
+    kick: 0.15, // boost for an instant refill
+    quick: 2.0, // refills slower than this get no boost
+    boostMax: 0.2, // < 1/4, so three slots plus boost never fill the meter
+    boostFade: 8.0, // time constant of the boost fading
+  };
+  const POINTS_RATE = 100;
+  const DIFF_BONUS = { easy: 1, normal: 1.5, hard: 2.5 };
+
+  class Momentum {
+    constructor(slotCount) {
+      this.slotCount = slotCount;
+      this.level = 0; // smoothed share of eating slots
+      this.boost = 0; // quick-refill bonus
+      this.peak = 0; // meter peak marker (display only)
+      this.score = 0;
+      this.freeAt = new Array(slotCount).fill(0); // when each slot last came free
+    }
+
+    get value() {
+      return Math.min(1, this.level + this.boost);
+    }
+
+    /** Points per second at full momentum. */
+    static multiplier(speed, diffKey) {
+      return POINTS_RATE * speed * speed * (DIFF_BONUS[diffKey] || 1);
+    }
+
+    /** Advance by dt seconds with `eating` slots eating; adds the points. */
+    update(dt, eating, mult) {
+      const target = eating / this.slotCount;
+      const tau = target > this.level ? MOMENTUM.rise : MOMENTUM.fall;
+      this.level += (target - this.level) * (1 - Math.exp(-dt / tau));
+      this.boost *= Math.exp(-dt / MOMENTUM.boostFade);
+      const v = this.value;
+      this.score += v * mult * dt;
+      this.peak = Math.max(v, this.peak - 0.25 * dt);
+    }
+
+    slotFreed(i, now) {
+      this.freeAt[i] = now;
+    }
+
+    /** A package went into slot i at time `now`; `eats` = it started eating. */
+    placed(i, now, eats) {
+      if (!eats) return;
+      const gap = now - this.freeAt[i];
+      const k = MOMENTUM.kick * Math.max(0, 1 - gap / MOMENTUM.quick);
+      this.boost = Math.min(MOMENTUM.boostMax, this.boost + k);
+    }
   }
 
   // ===========================================================================
@@ -1547,7 +1610,6 @@
       this.els.left.textContent = left;
       this.els.leftBar.style.width = ((left / N) * 100).toFixed(1) + '%';
       this.els.placed.textContent = s.placedCount + '/' + game.queue.length;
-      this.els.undo.disabled = !game.history.length;
     }
 
     setTime(sec) {
@@ -1560,6 +1622,10 @@
   // ===========================================================================
   // 9. APP BOOTSTRAP, GAME LOOP & INPUT
   // ===========================================================================
+
+  function fmtScore(n) {
+    return Math.floor(n).toLocaleString('en-US');
+  }
 
   function fmtTime(sec) {
     const t = Math.floor(sec);
@@ -1577,11 +1643,16 @@
         legend: $('legend'),
         left: $('left'),
         leftBar: $('leftBar'),
+        score: $('score'),
+        rate: $('rate'),
+        best: $('best'),
+        mom: $('mom'),
+        momFill: $('momFill'),
+        momPeak: $('momPeak'),
         placed: $('placed'),
         time: $('time'),
         info: $('info'),
         msg: $('msg'),
-        undo: $('undoBtn'),
         hints: $('hintBtn'),
         pause: $('pauseBtn'),
         restart: $('restartBtn'),
@@ -1601,7 +1672,6 @@
         hover: (h) => this.setHover(h),
       });
 
-      this.els.undo.addEventListener('click', () => this.undo());
       this.els.hints.addEventListener('click', () => this.toggleHints());
       this.els.pause.addEventListener('click', () => this.togglePause());
       this.els.restart.addEventListener('click', () => this.restart());
@@ -1667,6 +1737,58 @@
       this.paused = false;
       this.hover = null;
       this.renderer.reset();
+      this.mom = new Momentum(this.game.state.slots.length);
+      this.recorded = false; // best score saved for this win
+      this.els.best.textContent = fmtScore(this.loadBest());
+      this.drawMomentum();
+    },
+
+    /** Best score on this device, per image size. */
+    loadBest() {
+      try {
+        return Number(localStorage.getItem('cd-best-' + this.game.level.size)) || 0;
+      } catch (e) {
+        return 0;
+      }
+    },
+
+    saveBest(score) {
+      try {
+        localStorage.setItem('cd-best-' + this.game.level.size, String(Math.floor(score)));
+      } catch (e) {
+        /* storage blocked, ignore */
+      }
+    },
+
+    /** On a win: save a new best score (once). Returns a note for the overlay. */
+    recordWin() {
+      if (!this.recorded) {
+        this.recorded = true;
+        this.winNote = '';
+        if (Math.floor(this.mom.score) > this.loadBest()) {
+          this.saveBest(this.mom.score);
+          this.els.best.textContent = fmtScore(this.mom.score);
+          this.winNote = ' (new best!)';
+        }
+      }
+      return this.winNote;
+    },
+
+    /** Momentum meter, score and current points per second. */
+    drawMomentum() {
+      const m = this.mom;
+      const v = m.value;
+      const e = this.els;
+      e.momFill.style.clipPath = 'inset(' + ((1 - v) * 100).toFixed(1) + '% 0 0 0)';
+      e.momPeak.style.bottom = 'calc(' + (m.peak * 100).toFixed(1) + '% - 2px)';
+      e.mom.classList.toggle('full', v > 0.98);
+      const pct = String(Math.round(v * 100));
+      if (e.mom.getAttribute('aria-valuenow') !== pct) e.mom.setAttribute('aria-valuenow', pct);
+      const sc = fmtScore(m.score);
+      if (e.score.textContent !== sc) e.score.textContent = sc;
+      const playing = this.game.status === 'playing' && !this.paused;
+      const rate = playing ? String(Math.round(v * Momentum.multiplier(this.speed, this.game.level.diffKey))) : '0';
+      if (e.rate.textContent !== rate) e.rate.textContent = rate;
     },
 
     newLevel(seed) {
@@ -1703,21 +1825,13 @@
       const p = this.game.queue[k];
       const i = this.game.place(k);
       if (i < 0) return;
+      this.mom.placed(i, this.elapsed, this.game.canEat(i));
       this.hover = null;
       this.panel.buildQueue(this.game);
       this.sync(
         PALETTE[p.c].name + ' ×' + p.n + ' → slot ' + (i + 1) +
           (this.game.canEat(i) ? '.' : '. Nothing to eat yet: it waits until ' + PALETTE[p.c].name + ' is exposed.')
       );
-    },
-
-    undo() {
-      if (!this.game.undo()) return;
-      this.acc = 0;
-      this.hover = null;
-      this.renderer.reset();
-      this.panel.buildQueue(this.game);
-      this.sync('Undone: back to just before your last package.');
     },
 
     /** Hints toggle: exposed counts under packages + hover preview. */
@@ -1777,6 +1891,9 @@
       if (g && g.status === 'playing' && !this.paused) {
         this.elapsed += dt;
         this.panel.setTime(this.elapsed);
+        let eating = 0;
+        for (let i = 0; i < g.state.slots.length; i++) if (g.canEat(i)) eating++;
+        this.mom.update(dt, eating, Momentum.multiplier(this.speed, g.level.diffKey));
         if (g.canProgress()) {
           this.acc += dt * EAT_RATE * (W / 64) * this.speed;
           let changed = false;
@@ -1791,6 +1908,7 @@
             changed = true;
             this.renderer.addPixels(r.removed, g.colours);
             if (r.finished.length) {
+              for (const i of r.finished) this.mom.slotFreed(i, this.elapsed);
               this.renderer.bump(3);
               msg = 'Slot ' + r.finished.map((i) => i + 1).join(' & ') + ' finished and is free.';
             }
@@ -1801,6 +1919,7 @@
           this.acc = 0;
         }
       }
+      if (g && this.mom) this.drawMomentum();
       this.renderer.tick();
     },
 
@@ -1816,7 +1935,8 @@
       if (g.status === 'won') {
         this.els.ovTitle.textContent = 'Image decomposed!';
         this.els.ovText.textContent =
-          'Cleared in ' + fmtTime(this.elapsed) + ' with ' + g.queue.length + ' packages.';
+          'Score ' + fmtScore(this.mom.score) + this.recordWin() +
+          '. Cleared in ' + fmtTime(this.elapsed) + ' with ' + g.queue.length + ' packages.';
         this.els.ovA.textContent = 'New image';
         this.els.ovB.textContent = 'Replay';
         ov.dataset.kind = 'won';
@@ -1824,9 +1944,10 @@
       } else if (g.status === 'lost') {
         this.els.ovTitle.textContent = 'Stuck!';
         this.els.ovText.textContent =
-          'All four slots are waiting for colours that aren\'t exposed. ' + g.remaining + ' px left.';
-        this.els.ovA.textContent = 'Undo';
-        this.els.ovB.textContent = 'Restart';
+          'All four slots are waiting for colours that aren\'t exposed. ' + g.remaining + ' px left. Score so far ' +
+          fmtScore(this.mom.score) + '.';
+        this.els.ovA.textContent = 'Restart';
+        this.els.ovB.textContent = 'New image';
         ov.dataset.kind = 'lost';
         ov.hidden = false;
       } else if (this.paused) {
@@ -1846,17 +1967,11 @@
       const kind = this.els.overlay.dataset.kind;
       if (kind === 'won') which === 'a' ? this.newLevel(randomSeed()) : this.restart();
       else if (kind === 'paused') which === 'a' ? this.togglePause() : this.restart();
-      else which === 'a' ? this.undo() : this.restart();
+      else which === 'a' ? this.restart() : this.newLevel(randomSeed());
     },
 
     onKey(e) {
-      if (e.metaKey || e.ctrlKey || e.altKey) {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-          e.preventDefault();
-          this.undo();
-        }
-        return;
-      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.target && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && e.key === ' ') return;
       if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
       const k = e.key.toUpperCase();
@@ -1865,7 +1980,6 @@
         if (q >= 0) this.place(q);
         return;
       }
-      if (k === 'Z' || k === 'BACKSPACE') return this.undo();
       if (k === 'X') return this.toggleHints();
       if (k === 'P' || k === ' ') {
         e.preventDefault();
@@ -1883,7 +1997,7 @@
     get W() { return W; },
     get H() { return H; },
     get N() { return N; },
-    SIZES, setBoardSize, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer, solveStats,
+    Momentum, SIZES, setBoardSize, COLUMNS, SLOT_COUNT, PALETTE, DIFFICULTIES, Board, Rules, Game, Renderer, solveStats,
     generateLevel, solveLevel, solutionPick, paintScene, mulberry32,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

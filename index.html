@@ -24,7 +24,9 @@
       --accent: #ffcd75;
       --good: #a7f070;
       --bad: #ef7d57;
-      --size: min(58vh, 92vw, 540px);
+      --size: min(58vh, calc(92vw - 30px), 540px);
+      --mom-w: 18px; /* momentum meter width */
+      --mom-gap: 8px;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -70,9 +72,36 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      width: calc(var(--size) + 12px);
+      width: calc(var(--size) + 12px + var(--mom-w) + var(--mom-gap));
       max-width: 100%;
     }
+    /* Momentum meter (left of the image), like a level meter: green at the
+       bottom, yellow in the middle, red at the top, in 10 segments. */
+    .board-row { display: flex; gap: var(--mom-gap); align-items: stretch; }
+    .stage > .slots, .stage > .columns { margin-left: calc(var(--mom-w) + var(--mom-gap)); }
+    .mom {
+      position: relative;
+      flex: none;
+      width: var(--mom-w);
+      padding: 3px;
+      background: var(--line);
+      box-shadow: 0 0 0 2px var(--panel-2);
+    }
+    .mom-track { position: relative; height: 100%; background: #10121f; overflow: hidden; }
+    .mom-fill {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(to top, #38b764 0%, #a7f070 35%, #ffcd75 55%, #ef7d57 80%, #b13e53 100%);
+      clip-path: inset(100% 0 0 0);
+    }
+    .mom-track::after { /* segment gaps */
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: repeating-linear-gradient(to top, transparent 0 calc(10% - 2px), #10121f calc(10% - 2px) 10%);
+    }
+    .mom-peak { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #f4f4f4; opacity: 0.85; }
+    .mom.full .mom-track { box-shadow: 0 0 10px #ef7d57; }
     .frame-outer {
       padding: 6px;
       background: var(--line);
@@ -231,9 +260,14 @@
       padding: 10px;
     }
     .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-    .stat .lbl { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: 1px; }
+    .stat .lbl, .score-row .lbl { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: 1px; }
     .stat .val { font-size: 17px; color: var(--accent); font-weight: bold; font-variant-numeric: tabular-nums; }
     .meter { height: 6px; background: var(--panel-2); margin-top: 8px; }
+    .score-row { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 10px; }
+    .score-row .main { flex: 1; }
+    .score-row .val { font-size: 26px; color: var(--accent); font-weight: bold; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    .score-row .side { text-align: right; }
+    .score-row .side .v { color: var(--text); font-variant-numeric: tabular-nums; }
     .meter > span { display: block; height: 100%; background: var(--accent); }
     #info { color: var(--dim); font-size: 11px; margin-top: 6px; }
 
@@ -273,7 +307,8 @@
     }
     /* Phones: one column with image, slots and packages on the first screen. */
     @media (max-width: 600px) {
-      :root { --size: min(calc(100vw - 44px), 54vh); }
+      :root { --size: min(calc(100vw - 44px - 22px), 54vh); --mom-w: 14px; --mom-gap: 8px; }
+      .mom { padding: 2px; }
       body { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
       header { margin-bottom: 8px; }
       h1 { font-size: 17px; letter-spacing: 4px; }
@@ -306,6 +341,10 @@
 
   <main class="layout">
     <section class="stage">
+      <div class="board-row">
+      <div class="mom" id="mom" role="meter" aria-label="Momentum" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div class="mom-track"><div class="mom-fill" id="momFill"></div><div class="mom-peak" id="momPeak"></div></div>
+      </div>
       <div class="frame-outer">
         <div class="frame" id="frame">
           <canvas id="board" width="32" height="32" aria-label="Pixel-art image being decomposed"></canvas>
@@ -319,6 +358,7 @@
           </div>
         </div>
       </div>
+      </div>
 
       <div class="slots" id="slots" aria-label="Slots"></div>
 
@@ -327,6 +367,11 @@
 
     <aside class="panel">
       <div class="card">
+        <div class="score-row">
+          <div class="main"><div class="lbl">Score</div><div class="val" id="score">0</div></div>
+          <div class="side"><div class="lbl">Points/s</div><div class="v" id="rate">×0</div></div>
+          <div class="side"><div class="lbl">Best</div><div class="v" id="best">0</div></div>
+        </div>
         <div class="stats">
           <div class="stat"><div class="lbl">Pixels left</div><div class="val" id="left">1024</div></div>
           <div class="stat"><div class="lbl">Placed</div><div class="val" id="placed">0</div></div>
@@ -339,10 +384,9 @@
         <p id="msg" aria-live="polite"></p>
       </div>
       <div class="card controls">
-        <button class="btn" id="undoBtn" type="button">Undo (Z)</button>
         <button class="btn" id="hintBtn" type="button" aria-pressed="false">Hints: off (X)</button>
         <button class="btn" id="pauseBtn" type="button">Pause (P)</button>
-        <button class="btn" id="restartBtn" type="button">Restart</button>
+        <button class="btn primary" id="newBtn" type="button" style="grid-column: span 2">New image</button>
         <select id="diff" aria-label="Difficulty">
           <option value="easy">Easy</option>
           <option value="normal" selected>Normal</option>
@@ -358,7 +402,7 @@
           <option value="32" selected>Image 32×32</option>
           <option value="64">Image 64×64</option>
         </select>
-        <button class="btn primary" id="newBtn" type="button">New image</button>
+        <button class="btn" id="restartBtn" type="button">Restart</button>
       </div>
       <div class="card">
         <div class="card-h"><span>Colours left</span><span>green = exposed</span></div>
@@ -374,6 +418,13 @@
         their column, so choose carefully which ones to park. If all four slots are waiting, you're stuck. Switch <b>Hints</b> on to
         see how many pixels of each package's colour are exposed, and to preview what a package or slot would
         eat by hovering it (or pressing and holding it on a touch screen). No packages can be placed while paused.
+      </p>
+      <p class="help">
+        <b>Score:</b> the bar left of the image is your <b>momentum</b>. It fills as more slots eat at once (full
+        only when all four are eating) and drains slowly when slots sit empty. Refilling a slot within a couple of
+        seconds of it finishing gives a boost, so many quick small packages beat one big one. You earn momentum ×
+        time, multiplied by the speed (twice: faster eating, and a bonus for the shorter game) and the difficulty
+        (Easy ×1, Normal ×1.5, Hard ×2.5).
       </p>
     </aside>
   </main>
